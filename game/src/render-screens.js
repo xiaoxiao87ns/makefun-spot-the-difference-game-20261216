@@ -1,385 +1,670 @@
-// Non-play screens: title/help, the 24-scene atlas with live thumbnails,
-// the scene-clear reward card (lens banked vs spent), the campaign
-// settlement audit, and pause. Screen buttons are registered into
-// app.screenButtons each frame for the input layer to hit-test.
-(function (g) {
+(function () {
   'use strict';
-  var TT = g.TT = g.TT || {};
+  var TT = (globalThis.TT = globalThis.TT || {});
 
-  var thumbCache = {};
-  function thumbScene(id) {
-    if (!thumbCache[id]) thumbCache[id] = TT.buildScene(id);
-    return thumbCache[id];
-  }
+  var W = 1280, H = 720;
+  var ZONE_FALLBACK = ['Harbor Dawn', 'Market Row', 'Lantern Festival', 'Boatyard', 'Lighthouse Point', 'Night Pier'];
+  var VARIANT_FALLBACK = ['First Light', 'Busy Water', 'High Season', 'Last Ferry'];
 
-  function drawStar(ctx, x, y, r, filled) {
+  // ---- helpers ------------------------------------------------------------------
+  function rr(ctx, x, y, w, h, r) {
     ctx.beginPath();
-    for (var i = 0; i < 10; i++) {
-      var a = -Math.PI / 2 + (i / 10) * Math.PI * 2;
-      var rr = i % 2 ? r * 0.45 : r;
-      var px = x + Math.cos(a) * rr, py = y + Math.sin(a) * rr;
-      if (i === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
-    }
+    ctx.moveTo(x + r, y);
+    ctx.lineTo(x + w - r, y);
+    ctx.arcTo(x + w, y, x + w, y + r, r);
+    ctx.lineTo(x + w, y + h - r);
+    ctx.arcTo(x + w, y + h, x + w - r, y + h, r);
+    ctx.lineTo(x + r, y + h);
+    ctx.arcTo(x, y + h, x, y + h - r, r);
+    ctx.lineTo(x, y + r);
+    ctx.arcTo(x, y, x + r, y, r);
     ctx.closePath();
-    if (filled) { ctx.fillStyle = '#ffb02e'; ctx.fill(); }
-    ctx.lineWidth = 2; ctx.strokeStyle = '#ffb02e'; ctx.stroke();
   }
 
-  function drawStars(ctx, x, y, n, r) {
-    for (var i = 0; i < 3; i++) drawStar(ctx, x + i * (r * 2.4), y, r, i < n);
+  function text(ctx, str, x, y, font, color, align) {
+    ctx.font = font;
+    ctx.fillStyle = color;
+    ctx.textAlign = align || 'left';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(str, x, y);
   }
 
-  function regBtn(app, id, x, y, w, h) {
-    app.screenButtons.push({ id: id, x: x, y: y, w: w, h: h });
-    return { x: x, y: y, w: w, h: h };
+  function sign(n) {
+    n = Math.round(n || 0);
+    return (n >= 0 ? '+' : '') + n;
   }
 
-  function bigButton(ctx, r, label, sub, fill) {
-    ctx.fillStyle = fill;
-    ctx.beginPath(); ctx.roundRect(r.x, r.y, r.w, r.h, 12); ctx.fill();
-    ctx.lineWidth = 3; ctx.strokeStyle = '#1c1408'; ctx.stroke();
-    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-    ctx.fillStyle = '#1c1408';
-    ctx.font = 'bold 22px Verdana, sans-serif';
-    ctx.fillText(label, r.x + r.w / 2, r.y + r.h / 2 - (sub ? 10 : 0));
-    if (sub) {
-      ctx.font = '13px Verdana, sans-serif';
-      ctx.fillText(sub, r.x + r.w / 2, r.y + r.h / 2 + 15);
+  function zoneName(zi) {
+    var z = TT.ZONES && TT.ZONES[zi];
+    if (z) return z.name || z.title || z.label || ZONE_FALLBACK[zi] || '';
+    return ZONE_FALLBACK[zi] || '';
+  }
+
+  function metaFor(id) {
+    var m = null;
+    try { if (typeof TT.sceneMeta === 'function') m = TT.sceneMeta(id); } catch (e) { m = null; }
+    m = m || {};
+    var zi = typeof m.zoneIdx === 'number' ? m.zoneIdx : Math.floor((id - 1) / 4);
+    var vi = typeof m.variantIdx === 'number' ? m.variantIdx : ((id - 1) % 4);
+    // sceneMeta().name is already "Zone: epithet" - never prefix the zone
+    // again. The epithet field alone is the variant label.
+    var epithet = m.epithet || m.variant || m.sub || m.tagline || '';
+    var zone = m.zoneName || m.zone || zoneName(zi);
+    if (!epithet && m.name) {
+      var colon = String(m.name).indexOf(': ');
+      epithet = colon >= 0 ? String(m.name).slice(colon + 2) : String(m.name);
+    }
+    if (!epithet) epithet = VARIANT_FALLBACK[vi] || ('Variant ' + (vi + 1));
+    return { zoneIdx: zi, variantIdx: vi, zone: zone, name: epithet, epithet: epithet };
+  }
+
+  // Shrink a label with an ellipsis until it fits maxW in the given font,
+  // so card lines can never collide with neighbours at any title length.
+  function fitText(ctx, str, maxW, font) {
+    var s = String(str == null ? '' : str);
+    if (!(maxW > 0)) return '';
+    ctx.save();
+    ctx.font = font;
+    if (ctx.measureText(s).width <= maxW) { ctx.restore(); return s; }
+    while (s.length > 1 && ctx.measureText(s + '…').width > maxW) s = s.slice(0, -1);
+    ctx.restore();
+    return s + '…';
+  }
+
+  function lineParts(st) {
+    if (typeof TT.lineParts === 'function') return TT.lineParts(st);
+    var L = (st && st.line) || {};
+    return {
+      base: L.base != null ? L.base : 0,
+      streakBonus: L.streakBonus != null ? L.streakBonus : (L.streak != null ? L.streak : 0),
+      wrongCost: L.wrongCost != null ? L.wrongCost : 0,
+      bankBonus: L.bankBonus != null ? L.bankBonus : 0
+    };
+  }
+
+  function starsText(n) {
+    var s = '';
+    for (var i = 0; i < 3; i++) s += (i < n ? '*' : '-');
+    return s;
+  }
+
+  function drawStars(ctx, cx, y, n, r) {
+    r = r || 16;
+    for (var i = 0; i < 3; i++) {
+      var x = cx + (i - 1) * (r * 2.4);
+      ctx.save();
+      ctx.beginPath();
+      for (var k = 0; k < 10; k++) {
+        var ang = -Math.PI / 2 + (k * Math.PI) / 5;
+        var rad = k % 2 === 0 ? r : r * 0.45;
+        var px = x + Math.cos(ang) * rad;
+        var py = y + Math.sin(ang) * rad;
+        if (k === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
+      }
+      ctx.closePath();
+      ctx.fillStyle = i < n ? '#ffcd40' : 'rgba(255,255,255,0.15)';
+      ctx.fill();
+      ctx.strokeStyle = i < n ? '#8a6500' : 'rgba(255,255,255,0.35)';
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
+      ctx.restore();
     }
   }
 
-  function drawFooter(ctx) {
-    ctx.fillStyle = '#241a10';
-    ctx.fillRect(0, 672, 1280, 48);
-    ctx.fillStyle = '#ffb02e';
-    ctx.fillRect(0, 672, 1280, 3);
-    ctx.textBaseline = 'middle'; ctx.textAlign = 'left';
-    ctx.font = 'bold 17px Verdana, sans-serif';
-    ctx.fillStyle = '#f5ead6';
-    ctx.fillText(TT.COUNTS_LINE, 18, 697);
+  function panel(ctx, x, y, w, h, fill) {
+    ctx.save();
+    rr(ctx, x, y, w, h, 12);
+    ctx.fillStyle = fill || 'rgba(13,17,25,0.92)';
+    ctx.fill();
+    ctx.strokeStyle = '#3d4c63';
+    ctx.lineWidth = 1.5;
+    ctx.stroke();
+    ctx.restore();
   }
 
-  function drawSceneThumb(ctx, scene, x, y, w, h) {
+  function button(ctx, rect, label, opts) {
+    opts = opts || {};
     ctx.save();
-    ctx.beginPath(); ctx.rect(x, y, w, h); ctx.clip();
+    rr(ctx, rect.x, rect.y, rect.w, rect.h, 9);
+    ctx.fillStyle = opts.disabled ? '#141a24' : (opts.primary ? '#7a4a08' : '#1a2230');
+    ctx.fill();
+    ctx.strokeStyle = opts.disabled ? '#2a3444' : (opts.primary ? '#ffb042' : '#3d4c63');
+    ctx.lineWidth = opts.primary ? 2.5 : 1.5;
+    ctx.stroke();
+    text(ctx, label, rect.x + rect.w / 2, rect.y + rect.h / 2,
+      '800 ' + (opts.fontSize || 16) + 'px system-ui, sans-serif',
+      opts.disabled ? '#5c6b80' : '#ffffff', 'center');
+    ctx.restore();
+  }
+
+  function registerButtons(app, list) {
+    TT._screenButtons = list;
+    if (app) app.buttons = list;
+    return list;
+  }
+
+  function fmtClock(ms) {
+    if (typeof TT.fmtClock === 'function') return TT.fmtClock(ms);
+    var v = Math.max(0, Math.floor(ms || 0));
+    return Math.floor(v / 60000) + ':' + ('0' + Math.floor((v % 60000) / 1000)).slice(-2);
+  }
+
+  // ---- dimmed scene behind reward ---------------------------------------------------
+  var thumbCache = {};
+  function paintDimScene(ctx, st) {
+    var scene = st && st.scene;
+    if (!scene) return;
+    ctx.save();
+    ctx.fillStyle = '#0a0e14';
+    ctx.fillRect(0, 0, W, H);
+    var w = 900, h = 684;
+    var x = (W - w) / 2, y = 18;
+    ctx.beginPath();
+    ctx.rect(x, y, w, h);
+    ctx.clip();
     ctx.translate(x, y);
-    var s = w / TT.SCENE_W;
+    ctx.scale(w / 1000, h / 760);
+    if (typeof TT.paintBackground === 'function') {
+      try { TT.paintBackground(ctx, scene, 1000, 760); } catch (e) { /* optional */ }
+    } else {
+      ctx.fillStyle = '#274b5e';
+      ctx.fillRect(0, 0, 1000, 760);
+    }
+    if (typeof TT.paintObject === 'function') {
+      var objs = scene.left || [];
+      for (var i = 0; i < objs.length; i++) {
+        var o = objs[i];
+        // painters take a pixel size; scene scale is a ~0.65-2.9 multiplier
+        try { TT.paintObject(ctx, o.type, o.x, o.y, (o.scale != null ? o.scale : 1) * 45, o.seed != null ? o.seed : i, o.variant || 0); } catch (e) { /* skip */ }
+      }
+    }
+    ctx.restore();
+    ctx.fillStyle = 'rgba(5,8,12,0.62)';
+    ctx.fillRect(0, 0, W, H);
+  }
+
+  function paintThumb(ctx, id, x, y, w, h) {
+    ctx.save();
+    rr(ctx, x, y, w, h, 6);
+    ctx.clip();
+    ctx.fillStyle = '#274b5e';
+    ctx.fillRect(x, y, w, h);
+    var sc = null;
+    if (!thumbCache[id]) {
+      try { if (typeof TT.buildScene === 'function') thumbCache[id] = TT.buildScene(id); } catch (e) { thumbCache[id] = null; }
+    }
+    sc = thumbCache[id];
+    // Scene space is 1000x760 (scenes.js / PLATE_LAYOUT). Scale uniformly
+    // (contain, centred) into the thumb rect so the whole mini scene -
+    // sky, skyline, water, quay and objects - stays recognisable instead
+    // of being squashed into a thin strip.
+    var SW = 1000, SH = 760;
+    var s = Math.min(w / SW, h / SH);
+    ctx.translate(x + (w - SW * s) / 2, y + (h - SH * s) / 2);
     ctx.scale(s, s);
-    TT.drawBackground(ctx, scene.zone, scene.meta.zoneIdx);
-    for (var i = 0; i < scene.left.length; i++) TT.drawObject(ctx, scene.left[i]);
+    if (sc && typeof TT.paintBackground === 'function') {
+      try { TT.paintBackground(ctx, sc, SW, SH); } catch (e) { ctx.fillStyle = '#274b5e'; ctx.fillRect(0, 0, SW, SH); }
+    } else {
+      ctx.fillStyle = '#274b5e';
+      ctx.fillRect(0, 0, SW, SH);
+    }
+    if (sc && typeof TT.paintObject === 'function') {
+      var objs = sc.left || [];
+      for (var i = 0; i < objs.length; i++) {
+        var o = objs[i];
+        // painters take a pixel size; scene scale is a ~0.65-2.9 multiplier
+        try { TT.paintObject(ctx, o.type, o.x, o.y, (o.scale != null ? o.scale : 1) * 45, o.seed != null ? o.seed : i, o.variant || 0); } catch (e) { /* skip */ }
+      }
+    }
+    ctx.restore();
+    ctx.save();
+    rr(ctx, x, y, w, h, 6);
+    ctx.strokeStyle = '#3d4c63';
+    ctx.lineWidth = 1;
+    ctx.stroke();
     ctx.restore();
   }
 
-  function drawTitle(ctx, app) {
-    var scene = thumbScene(10);
+  // ---- TITLE / HELP ----------------------------------------------------------------------
+  function drawTitle(ctx, app, st, now) {
     ctx.save();
-    ctx.globalAlpha = 0.55;
-    ctx.translate(0, -40);
-    var s = 1280 / TT.SCENE_W;
-    ctx.scale(s, s);
-    TT.drawBackground(ctx, scene.zone, scene.meta.zoneIdx);
-    for (var i = 0; i < scene.left.length; i++) TT.drawObject(ctx, scene.left[i]);
+    ctx.fillStyle = '#0a0e14';
+    ctx.fillRect(0, 0, W, H);
+    // decorative twin plates hint behind the title
+    ctx.fillStyle = 'rgba(64,224,255,0.07)';
+    ctx.fillRect(60, 90, 500, 380);
+    ctx.fillStyle = 'rgba(255,176,66,0.07)';
+    ctx.fillRect(720, 90, 500, 380);
     ctx.restore();
-    ctx.fillStyle = 'rgba(16,11,6,0.72)';
-    ctx.fillRect(0, 0, 1280, 720);
 
-    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-    ctx.fillStyle = '#ffb02e';
-    ctx.font = 'bold 92px Verdana, sans-serif';
-    ctx.fillText('TWIN TIDE', 640, 108);
-    ctx.font = 'bold 24px Verdana, sans-serif';
-    ctx.fillStyle = '#f5ead6';
-    ctx.fillText('bank the last find unaided or spend the one lens', 640, 172);
-    ctx.font = '17px Verdana, sans-serif';
-    ctx.fillStyle = '#cfc0a4';
-    ctx.fillText('Two harbor prints, side by side. The right one rides a tide-plate that slides', 640, 208);
-    ctx.fillText('after every find - so the flaws move. Click both plates to catch all 8.', 640, 234);
+    text(ctx, 'TWIN TIDE', W / 2, 120, '800 64px system-ui, sans-serif', '#ffd9a0', 'center');
+    text(ctx, 'HARBOR PRINT AUTHENTICATION DESK', W / 2, 166, '700 16px system-ui, sans-serif', '#7fb7c9', 'center');
+    text(ctx, '24 scenes · 8 flaws a scene · 192 hidden differences · 6 harbor zones · 2 hunt modes',
+      W / 2, 196, '600 15px system-ui, sans-serif', '#cfe8ef', 'center');
 
-    var totals = TT.campaignTotals(app.campaign);
-    var b1 = regBtn(app, 'play', 440, 272, 400, 62);
-    bigButton(ctx, b1, totals.cleared > 0 ? 'CONTINUE · SCENE ' + app.nextScene() : 'PLAY', 'click a plate to mark a flaw', '#ffb02e');
-    var b2 = regBtn(app, 'atlas', 440, 348, 400, 54);
-    bigButton(ctx, b2, 'SCENE ATLAS', totals.cleared + ' of 24 cleared - ' + totals.totalScore + ' pts', '#35d3e8');
-    var b3 = regBtn(app, 'settlement', 440, 416, 400, 54);
-    bigButton(ctx, b3, 'SETTLEMENT AUDIT', 'totals, accuracy, lens banks', '#e8d9bd');
-
-    // hunt-mode status: T flips the preference for the next scene
-    ctx.font = 'bold 16px Verdana, sans-serif';
-    ctx.fillStyle = app.hardTimer ? '#ff5d47' : '#35d3e8';
-    ctx.fillText(app.hardTimer
-      ? 'HUNT MODE: HARD TIMER - 2:00 countdown a scene, score kept at 0:00, misses shown  [T to switch]'
-      : 'HUNT MODE: PAR CLOCK - elapsed time vs 1:30 par, no limit  [T to arm HARD TIMER 2:00]', 640, 486);
-
-    // how to play panel
-    ctx.fillStyle = 'rgba(30,21,12,0.92)';
-    ctx.beginPath(); ctx.roundRect(190, 496, 900, 158, 12); ctx.fill();
-    ctx.lineWidth = 2; ctx.strokeStyle = '#6b5f4c'; ctx.stroke();
-    ctx.textAlign = 'left';
-    ctx.font = 'bold 17px Verdana, sans-serif';
-    ctx.fillStyle = '#ffb02e';
-    ctx.fillText('HOW TO PLAY', 214, 522);
-    ctx.font = '15px Verdana, sans-serif';
-    ctx.fillStyle = '#f5ead6';
     var lines = [
-      'Click a flaw on either plate. Found flaws get a numbered ring; REMAIN counts what is left.',
-      'ONE lens per scene: spend it to reveal a flaw at +50, or seal the bank - last flaw unaided pays TRIPLE, wrong x80.',
-      'Wrong clicks cost -40, plant a fog patch, and jolt the tide-plate. Streaks pay +10 a step.',
-      'T before your first click: PAR clock (no limit) or HARD TIMER - 2:00 countdown, at 0:00 score kept, misses shown.'
+      'Two harbor prints sit side by side. Click the 8 flaws where they differ -',
+      'one click on either plate marks it on both, with a numbered gold ring.',
+      '',
+      'The right print rides a sliding tide plate: it nudges after every find',
+      'and jolts on a wrong click, so every find forces a fresh scan.',
+      '',
+      'UV LOUPE [L] reveals one flaw at HALF score. SEAL UNREAD [B] banks the',
+      'lens: the last flaw unaided pays x3, but wrong clicks then cost x80.',
+      '',
+      'TIMER [T] switches PAR 1:30 and HARD 2:00 (before the first click).',
+      'Every point prints as one arithmetic line: finds x100 + streak - wrong x40.'
     ];
-    lines.forEach(function (ln, i) { ctx.fillText(ln, 214, 550 + i * 23); });
-    ctx.font = '13px Verdana, sans-serif';
-    ctx.fillStyle = '#9c8f78';
-    ctx.fillText('Keys: L lens - B bank - T hard timer - Tab next scene - arrows in atlas - Esc/P pause - M mute - F fullscreen', 214, 640);
-
-    drawFooter(ctx);
-    ctx.textAlign = 'left';
-  }
-
-  function drawAtlas(ctx, app) {
-    ctx.fillStyle = '#171008';
-    ctx.fillRect(0, 0, 1280, 720);
-    ctx.textBaseline = 'middle'; ctx.textAlign = 'left';
-    ctx.fillStyle = '#ffb02e';
-    ctx.font = 'bold 34px Verdana, sans-serif';
-    ctx.fillText('SCENE ATLAS', 24, 38);
-    var totals = TT.campaignTotals(app.campaign);
-    ctx.font = '16px Verdana, sans-serif';
-    ctx.fillStyle = '#e8d9bd';
-    ctx.fillText(totals.cleared + ' / 24 cleared - ' + totals.totalScore + ' pts - ' + totals.lensBanks + ' lens banked', 24, 70);
-    var back = regBtn(app, 'title', 1040, 18, 220, 48);
-    bigButton(ctx, back, 'TITLE [Esc]', null, '#e8d9bd');
-
-    var cardW = 299, cardH = 84, gapX = 12, rowStep = 92;
-    var x0 = 24, y0 = 96;
-    for (var z = 0; z < 6; z++) {
-      var ry = y0 + z * rowStep;
-      for (var v = 0; v < 4; v++) {
-        var id = z * 4 + v + 1;
-        var cx = x0 + v * (cardW + gapX);
-        var scene = thumbScene(id);
-        var entry = app.campaign.scenes[id];
-        var sel = app.atlasIndex === id - 1;
-        ctx.fillStyle = sel ? '#3a2a14' : '#241a10';
-        ctx.beginPath(); ctx.roundRect(cx, ry, cardW, cardH, 8); ctx.fill();
-        ctx.lineWidth = sel ? 4 : 2;
-        ctx.strokeStyle = sel ? '#ffb02e' : '#6b5f4c'; ctx.stroke();
-        drawSceneThumb(ctx, scene, cx + 5, ry + 5, 118, 74);
-        ctx.textAlign = 'left';
-        ctx.font = 'bold 14px Verdana, sans-serif';
-        ctx.fillStyle = '#f5ead6';
-        ctx.fillText('S' + id + ' ' + scene.meta.zoneName + ' ' + ['I', 'II', 'III', 'IV'][v], cx + 132, ry + 20);
-        ctx.font = '12px Verdana, sans-serif';
-        ctx.fillStyle = '#9c8f78';
-        ctx.fillText(scene.meta.variant, cx + 132, ry + 40);
-        if (entry) {
-          drawStars(ctx, cx + 140, ry + 62, entry.stars, 8);
-          ctx.font = 'bold 12px Verdana, sans-serif';
-          ctx.fillStyle = entry.lensBanked ? '#ffb02e' : '#9c8f78';
-          ctx.fillText(entry.score + (entry.lensBanked ? ' BANKED' : ''), cx + 192, ry + 62);
-        } else {
-          ctx.font = '12px Verdana, sans-serif';
-          ctx.fillStyle = '#9c8f78';
-          ctx.fillText('not played', cx + 132, ry + 62);
-        }
-        regBtn(app, 'scene-' + id, cx, ry, cardW, cardH);
-      }
+    for (var i = 0; i < lines.length; i++) {
+      text(ctx, lines[i], W / 2, 248 + i * 24, '500 15px system-ui, sans-serif', '#aebfd2', 'center');
     }
-    ctx.font = '13px Verdana, sans-serif';
-    ctx.fillStyle = '#9c8f78';
-    ctx.fillText('Arrow keys move - Enter plays the selected scene - click any card', 24, 660);
-    drawFooter(ctx);
-    ctx.textAlign = 'left';
+
+    var btns = [
+      { id: 'start', x: W / 2 - 330, y: 540, w: 200, h: 52 },
+      { id: 'atlas', x: W / 2 - 110, y: 540, w: 200, h: 52 },
+      { id: 'settlement', x: W / 2 + 110, y: 540, w: 220, h: 52 }
+    ];
+    button(ctx, btns[0], 'START HUNT', { primary: true });
+    button(ctx, btns[1], 'ATLAS');
+    button(ctx, btns[2], 'SETTLEMENT AUDIT');
+    registerButtons(app, btns);
+
+    text(ctx, 'Keys: L loupe · B seal · T timer · Tab next · Arrows + Enter in atlas · Esc/P pause · M mute · F fullscreen',
+      W / 2, 640, '600 13px system-ui, sans-serif', '#7d90a6', 'center');
+    text(ctx, 'Arrows + Enter play a scene from the atlas. Best run per scene feeds the settlement audit.',
+      W / 2, 664, '500 12px system-ui, sans-serif', '#5f7189', 'center');
   }
 
-  function drawReward(ctx, app) {
-    var st = app.state;
-    ctx.fillStyle = '#171008';
-    ctx.fillRect(0, 0, 1280, 720);
-    if (!st) return;
-    var scene = st.scene;
+  // ---- ATLAS --------------------------------------------------------------------------------
+  function drawAtlas(ctx, app, st, now) {
+    var camp = (app && app.campaign) || (st && st.campaign) || { scenes: {} };
+    var scenes = camp.scenes || {};
+    var cleared = 0, pts = 0, banked = 0;
+    for (var id0 = 1; id0 <= 24; id0++) {
+      var rec0 = scenes[id0];
+      if (rec0) { cleared++; pts += rec0.score || 0; if (rec0.lensBanked) banked++; }
+    }
+
     ctx.save();
-    ctx.globalAlpha = 0.35;
-    ctx.translate(0, -40);
-    var s = 1280 / TT.SCENE_W;
-    ctx.scale(s, s);
-    TT.drawBackground(ctx, scene.zone, scene.meta.zoneIdx);
-    for (var i = 0; i < scene.left.length; i++) TT.drawObject(ctx, scene.left[i]);
+    ctx.fillStyle = '#0a0e14';
+    ctx.fillRect(0, 0, W, H);
     ctx.restore();
-    ctx.fillStyle = 'rgba(16,11,6,0.66)';
-    ctx.fillRect(0, 0, 1280, 720);
 
-    ctx.fillStyle = '#1e150c';
-    ctx.beginPath(); ctx.roundRect(290, 60, 700, 560, 16); ctx.fill();
-    ctx.lineWidth = 4; ctx.strokeStyle = '#ffb02e'; ctx.stroke();
+    text(ctx, 'AUTHENTICATION ATLAS', 24, 28, '800 26px system-ui, sans-serif', '#ffd9a0', 'left');
+    text(ctx, cleared + ' / 24 cleared - ' + pts + ' pts - ' + banked + ' lens banked',
+      24, 56, '700 15px ui-monospace, monospace', '#cfe8ef', 'left');
 
-    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-    ctx.fillStyle = '#ffb02e';
-    ctx.font = 'bold 44px Verdana, sans-serif';
-    ctx.fillText(st.timedOut ? 'TIME UP' : 'SCENE CLEAR', 640, 104);
-    ctx.font = '19px Verdana, sans-serif';
-    ctx.fillStyle = '#e8d9bd';
-    ctx.fillText(st.meta.name, 640, 140);
-    drawStars(ctx, 640 - 48, 178, st.stars, 22);
+    var titleBtn = { id: 'title', x: W - 164, y: 12, w: 140, h: 40 };
+    titleBtn.action = function () { if (app) { app.screen = 'title'; app.view = 'title'; app.paused = false; } };
+    button(ctx, titleBtn, 'TITLE [Esc]');
 
-    ctx.font = 'bold 64px Verdana, sans-serif';
-    ctx.fillStyle = '#f5ead6';
-    ctx.fillText(String(st.score), 640, 238);
+    var cols = 4, rows = 6;
+    var gx = 24, gy = 78;
+    var gw = W - 48, gh = 560;
+    var cw = (gw - (cols - 1) * 12) / cols;
+    var ch = (gh - (rows - 1) * 10) / rows;
+    var btns = [titleBtn];
+    // main.js/input.js/shots.js all drive app.atlasIndex; atlasSel was stale.
+    var sel = app && typeof app.atlasIndex === 'number' ? app.atlasIndex
+      : (app && typeof app.atlasSel === 'number' ? app.atlasSel : 0);
 
-    var L = st.line;
-    ctx.font = '18px Verdana, sans-serif';
-    ctx.fillStyle = '#cfc0a4';
-    var rows = [
-      'base ' + L.base + '  (finds x100' + (L.lensFinds ? ', lens find at +50 half' : '') + ')',
-      'streak bonus +' + L.streakBonus + '  -  wrong clicks = -' + (L.wrongCost || 0)
-    ];
-    if (L.bankBonus > 0) rows.push('LENS BANKED: last flaw unaided tripled +' + L.bankBonus);
-    var rowsY = 278;
-    rows.forEach(function (r, i) { ctx.fillText(r, 640, rowsY + i * 26); });
+    for (var id = 1; id <= 24; id++) {
+      var idx = id - 1;
+      var col = idx % cols, row = Math.floor(idx / cols);
+      var x = gx + col * (cw + 12);
+      var y = gy + row * (ch + 10);
+      var m = metaFor(id);
+      var rec = scenes[id];
+      var isSel = idx === sel;
 
-    var verdictY = rowsY + rows.length * 26 + 20;
-    var verdict, vfill;
-    if (st.timedOut) { verdict = 'HARD TIMER 0:00 - SCORE KEPT, ' + st.missed.length + ' FLAW' + (st.missed.length === 1 ? '' : 'S') + ' MISSED'; vfill = '#ff5d47'; }
-    else if (st.lensBanked) { verdict = 'LENS BANKED UNAIDED - TRIPLE PAID'; vfill = '#ffb02e'; }
-    else if (st.line.lensFinds > 0) { verdict = 'LENS SPENT - REVEALED AT HALF SCORE'; vfill = '#35d3e8'; }
-    else { verdict = 'LENS UNUSED - NO BANK BONUS'; vfill = '#e8d9bd'; }
-    ctx.font = 'bold 21px Verdana, sans-serif';
-    ctx.fillStyle = vfill;
-    ctx.fillText(verdict, 640, verdictY);
+      ctx.save();
+      rr(ctx, x, y, cw, ch, 8);
+      ctx.fillStyle = rec ? '#16202e' : '#111722';
+      ctx.fill();
+      ctx.strokeStyle = isSel ? '#ffb042' : (rec ? '#46617f' : '#2a3444');
+      ctx.lineWidth = isSel ? 3 : 1.5;
+      ctx.stroke();
+      ctx.restore();
 
-    ctx.font = '14px Verdana, sans-serif';
-    ctx.fillStyle = '#9c8f78';
-    ctx.fillText('best streak x' + st.bestStreak + '  -  wrong clicks ' + st.wrong + '  -  plate ended at ' + (st.plate >= 0 ? '+' : '') + st.plate, 640, verdictY + 30);
-
-    // the 8 flaws: found ones numbered as caught, timeout misses after
-    ctx.textAlign = 'left';
-    ctx.font = 'bold 15px Verdana, sans-serif';
-    ctx.fillStyle = '#ffb02e';
-    var flawsY = verdictY + 58;
-    ctx.fillText(st.timedOut ? 'CAUGHT, THEN THE MISSED ONES' : 'THE 8 FLAWS YOU CAUGHT', 330, flawsY);
-    ctx.font = '15px Verdana, sans-serif';
-    var flawRows = [];
-    st.foundOrder.forEach(function (id, idx) {
-      var d = null;
-      for (var i = 0; i < scene.diffs.length; i++) if (scene.diffs[i].id === id) d = scene.diffs[i];
-      flawRows.push({ text: (idx + 1) + '. ' + d.label, missed: false });
-    });
-    (st.missed || []).forEach(function (id) {
-      var d = null;
-      for (var i = 0; i < scene.diffs.length; i++) if (scene.diffs[i].id === id) d = scene.diffs[i];
-      flawRows.push({ text: 'x ' + d.label + ' (missed)', missed: true });
-    });
-    flawRows.forEach(function (r, idx) {
-      var col = idx % 2, row = Math.floor(idx / 2);
-      ctx.fillStyle = r.missed ? '#ff8a75' : '#f5ead6';
-      ctx.fillText(r.text, 330 + col * 330, flawsY + 28 + row * 26);
-    });
-
-    var nx = regBtn(app, 'next', 340, 556, 280, 54);
-    bigButton(ctx, nx, 'NEXT SCENE [Tab]', 'scene ' + ((st.sceneId % 24) + 1) + ' of 24', '#ffb02e');
-    var at = regBtn(app, 'atlas', 660, 556, 280, 54);
-    bigButton(ctx, at, 'ATLAS', 'all 24 scenes', '#35d3e8');
-    ctx.textAlign = 'left';
-  }
-
-  function drawSettlement(ctx, app) {
-    ctx.fillStyle = '#171008';
-    ctx.fillRect(0, 0, 1280, 720);
-    var audit = TT.settlement(app.campaign);
-    var t = audit.totals;
-    ctx.textBaseline = 'middle'; ctx.textAlign = 'left';
-    ctx.fillStyle = '#ffb02e';
-    ctx.font = 'bold 36px Verdana, sans-serif';
-    ctx.fillText('SETTLEMENT AUDIT', 24, 44);
-    ctx.font = '16px Verdana, sans-serif';
-    ctx.fillStyle = '#e8d9bd';
-    ctx.fillText('Campaign totals from your best run of each scene - every number computed, none decorative.', 24, 76);
-
-    ctx.fillStyle = '#1e150c';
-    ctx.beginPath(); ctx.roundRect(24, 100, 560, 470, 12); ctx.fill();
-    ctx.lineWidth = 2; ctx.strokeStyle = '#6b5f4c'; ctx.stroke();
-    audit.rows.forEach(function (r, i) {
-      var y = 140 + i * 48;
-      ctx.font = '18px Verdana, sans-serif';
-      ctx.fillStyle = '#cfc0a4';
-      ctx.fillText(r[0], 48, y);
-      ctx.textAlign = 'right';
-      ctx.font = 'bold 22px Verdana, sans-serif';
-      ctx.fillStyle = '#f5ead6';
-      ctx.fillText(r[1], 560, y);
-      ctx.textAlign = 'left';
-      if (i < audit.rows.length - 1) {
-        ctx.strokeStyle = 'rgba(107,95,76,0.5)'; ctx.lineWidth = 1;
-        ctx.beginPath(); ctx.moveTo(48, y + 24); ctx.lineTo(560, y + 24); ctx.stroke();
+      // Side thumbnail + stacked text lines. Title (id + zone once), then
+      // epithet, then stars+score on their own line: nothing can overlap
+      // at any title length because every line is fitted to the text column.
+      var thumbW = 104, thumbH = ch - 12;
+      paintThumb(ctx, id, x + 6, y + 6, thumbW, thumbH);
+      var tx = x + 6 + thumbW + 10;
+      var tw = x + cw - 10 - tx;
+      var banked = !!(rec && rec.lensBanked);
+      var titleFont = '800 13px system-ui, sans-serif';
+      var titleStr = fitText(ctx, 'S' + id + ' · ' + m.zone, tw - (banked ? 84 : 0), titleFont);
+      text(ctx, titleStr, tx, y + 24, titleFont, '#e8f2f7', 'left');
+      if (m.epithet) {
+        text(ctx, fitText(ctx, m.epithet, tw, '500 11px system-ui, sans-serif'), tx, y + 42,
+          '500 11px system-ui, sans-serif', '#7d90a6', 'left');
       }
-    });
-
-    // per-zone progress bars
-    ctx.fillStyle = '#1e150c';
-    ctx.beginPath(); ctx.roundRect(616, 100, 640, 470, 12); ctx.fill();
-    ctx.lineWidth = 2; ctx.strokeStyle = '#6b5f4c'; ctx.stroke();
-    ctx.font = 'bold 19px Verdana, sans-serif';
-    ctx.fillStyle = '#ffb02e';
-    ctx.fillText('ZONE PROGRESS', 640, 130);
-    for (var z = 0; z < 6; z++) {
-      var y = 168 + z * 64;
-      var ids = [1, 2, 3, 4].map(function (v) { return z * 4 + v; });
-      var cleared = ids.filter(function (id) { return app.campaign.scenes[id]; }).length;
-      var pts = ids.reduce(function (a, id) { return a + (app.campaign.scenes[id] ? app.campaign.scenes[id].score : 0); }, 0);
-      ctx.font = '16px Verdana, sans-serif';
-      ctx.fillStyle = '#f5ead6';
-      ctx.fillText(TT.ZONES[z].name, 640, y);
-      ctx.textAlign = 'right';
-      ctx.fillText(cleared + '/4 - ' + pts + ' pts', 1232, y);
-      ctx.textAlign = 'left';
-      ctx.fillStyle = '#3a332a';
-      ctx.fillRect(640, y + 14, 592, 18);
-      ctx.fillStyle = '#ffb02e';
-      ctx.fillRect(640, y + 14, 592 * cleared / 4, 18);
-      ctx.strokeStyle = '#6b5f4c'; ctx.lineWidth = 1;
-      ctx.strokeRect(640, y + 14, 592, 18);
+      if (rec) {
+        drawStars(ctx, tx + 26, y + 63, rec.stars || 0, 8);
+        text(ctx, (rec.score || 0) + ' pts', tx + 54, y + 63,
+          '700 12px ui-monospace, monospace', '#9fb4c9', 'left');
+        if (banked) {
+          ctx.save();
+          rr(ctx, x + cw - 86, y + 8, 78, 18, 9);
+          ctx.fillStyle = '#7a4a08';
+          ctx.fill();
+          text(ctx, 'BANKED', x + cw - 47, y + 17.5, '800 10px system-ui, sans-serif', '#ffd9a0', 'center');
+          ctx.restore();
+        }
+      } else {
+        text(ctx, 'not played', tx, y + 63, '600 11px system-ui, sans-serif', '#5f7189', 'left');
+      }
+      btns.push({ id: String(id), scene: id, sceneId: id, x: x, y: y, w: cw, h: ch });
     }
-    ctx.font = '15px Verdana, sans-serif';
-    ctx.fillStyle = '#9c8f78';
-    ctx.fillText('Accuracy = finds / (finds + wrong clicks). Lens banked = sealed with B and cleared unaided.', 640, 556);
+    registerButtons(app, btns);
 
-    var b1 = regBtn(app, 'title', 24, 592, 260, 54);
-    bigButton(ctx, b1, 'TITLE [Esc]', null, '#ffb02e');
-    var b2 = regBtn(app, 'atlas', 310, 592, 260, 54);
-    bigButton(ctx, b2, 'ATLAS', null, '#35d3e8');
-    ctx.textAlign = 'left';
-    ctx.font = 'bold 17px Verdana, sans-serif';
-    ctx.fillStyle = '#e8d9bd';
-    ctx.fillText(t.totalScore + ' pts - ' + t.cleared + '/24 scenes - ' + t.stars + '/72 stars', 596, 620);
-
-    drawFooter(ctx);
-    ctx.textAlign = 'left';
+    text(ctx, 'FLAW TYPES: recolored · vanished · added · shifted · turned · resized · mirrored — 192 alterations across 24 prints',
+      24, 664, '600 12px system-ui, sans-serif', '#9fb4c9', 'left');
+    text(ctx, 'Arrows + Enter play a scene', W - 24, 664, '600 12px system-ui, sans-serif', '#7d90a6', 'right');
+    text(ctx, 'Best run per scene is kept. Star thresholds: 620 for 2 stars, 900 for 3 stars.',
+      24, 690, '500 11px system-ui, sans-serif', '#5f7189', 'left');
   }
 
-  function drawPause(ctx, app) {
-    ctx.fillStyle = 'rgba(10,7,4,0.72)';
-    ctx.fillRect(0, 0, 1280, 720);
-    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-    ctx.fillStyle = '#ffb02e';
-    ctx.font = 'bold 54px Verdana, sans-serif';
-    ctx.fillText('PAUSED', 640, 240);
-    ctx.font = '16px Verdana, sans-serif';
-    ctx.fillStyle = '#e8d9bd';
-    ctx.fillText('L lens - B bank - T hard timer (before first click) - Esc/P resume - M mute - F fullscreen', 640, 286);
-    var r1 = regBtn(app, 'resume', 440, 330, 400, 56);
-    bigButton(ctx, r1, 'RESUME [Esc]', null, '#ffb02e');
-    var r2 = regBtn(app, 'restart', 440, 400, 400, 52);
-    bigButton(ctx, r2, 'RESTART SCENE', null, '#35d3e8');
-    var r3 = regBtn(app, 'atlas', 440, 466, 400, 52);
-    bigButton(ctx, r3, 'SCENE ATLAS', null, '#e8d9bd');
-    ctx.textAlign = 'left';
-  }
-
-  TT.drawScreen = function (ctx, app) {
-    app.screenButtons = [];
-    if (app.screen === 'title') drawTitle(ctx, app);
-    else if (app.screen === 'atlas') drawAtlas(ctx, app);
-    else if (app.screen === 'reward') drawReward(ctx, app);
-    else if (app.screen === 'settlement') drawSettlement(ctx, app);
-    else if (app.screen === 'pause') drawPause(ctx, app);
+  // ---- REWARD --------------------------------------------------------------------------------
+  var KIND_WORD = {
+    color: 'recolored', missing: 'vanished', added: 'added', moved: 'shifted',
+    rotated: 'turned', scaled: 'resized', flipped: 'mirrored'
   };
-})(typeof window !== 'undefined' ? window : globalThis);
+
+  function flawDesc(d) {
+    if (!d) return '';
+    if (d.desc) return d.desc;
+    if (d.label) return d.label;
+    if (d.text) return d.text;
+    var type = d.type || 'object';
+    var pretty = String(type).replace(/[-_]/g, ' ').replace(/\b\w/g, function (c) { return c.toUpperCase(); });
+    var word = KIND_WORD[d.kind] || d.kind || 'changed';
+    return pretty + ' ' + word;
+  }
+
+  function drawReward(ctx, app, st, now) {
+    // main.js calls screens as (ctx, app, W, H): the state rides on app.
+    if (!st || typeof st !== 'object') st = app && app.state;
+    if (!st) return;
+    paintDimScene(ctx, st);
+    var p = lineParts(st);
+    var scene = st.scene || {};
+    var diffs = scene.diffs || [];
+    var found = st.found || {};
+    var missedIds = Array.isArray(st.missed) ? st.missed : [];
+    var timedOut = !!st.timedOut;
+    var zoneIdx = typeof scene.zoneIdx === 'number' ? scene.zoneIdx : Math.floor(((st.sceneId || scene.id || 1) - 1) / 4);
+    var vi = typeof scene.variantIdx === 'number' ? scene.variantIdx : (((st.sceneId || scene.id || 1) - 1) % 4);
+    // scene.name already reads "Zone: epithet"; use the epithet field so
+    // the zone is never printed twice.
+    var variant = scene.epithet || scene.variant || scene.variantName || '';
+    if (!variant && scene.name) {
+      var colon = String(scene.name).indexOf(': ');
+      variant = colon >= 0 ? String(scene.name).slice(colon + 2) : String(scene.name);
+    }
+    if (!variant) variant = VARIANT_FALLBACK[vi] || '';
+    var zoneLine = zoneName(zoneIdx) + (variant ? ' · ' + variant : '');
+    var score = typeof st.score === 'number' ? st.score : 0;
+
+    var px = 240, py = 46, pw = W - 480, ph = H - 92;
+    panel(ctx, px, py, pw, ph);
+
+    var cy = py + 34;
+    if (timedOut) {
+      text(ctx, 'TIME UP', W / 2, cy, '800 34px system-ui, sans-serif', '#ff5a4e', 'center');
+    } else {
+      text(ctx, 'SCENE CLEAR', W / 2, cy, '800 34px system-ui, sans-serif', '#ffd9a0', 'center');
+    }
+    cy += 30;
+    text(ctx, zoneLine, W / 2, cy, '700 16px system-ui, sans-serif', '#7fb7c9', 'center');
+    cy += 34;
+    drawStars(ctx, W / 2, cy, st.stars || 0, 20);
+    cy += 42;
+    text(ctx, String(score), W / 2, cy, '800 54px ui-monospace, monospace', '#ffffff', 'center');
+    cy += 38;
+
+    var foundCount = diffs.filter(function (d) { return found[d.id]; }).length;
+    var wrong = typeof st.wrong === 'number' ? st.wrong : 0;
+    var bestStreak = st.bestStreak != null ? st.bestStreak : (typeof st.streak === 'number' ? st.streak : 0);
+    if (typeof st.maxStreak === 'number') bestStreak = st.maxStreak;
+    var plateEnd = st.plateShown != null ? st.plateShown : (st.plate != null ? st.plate : 0);
+
+    if (st.lensBanked) {
+      ctx.save();
+      rr(ctx, W / 2 - 230, cy - 16, 460, 32, 8);
+      ctx.fillStyle = '#7a4a08';
+      ctx.fill();
+      ctx.strokeStyle = '#ffb042';
+      ctx.lineWidth = 2;
+      ctx.stroke();
+      text(ctx, 'LENS BANKED UNAIDED - TRIPLE PAID', W / 2, cy + 0.5,
+        '800 16px system-ui, sans-serif', '#ffe3b0', 'center');
+      ctx.restore();
+      cy += 36;
+    }
+
+    var breakdown = [
+      'base ' + p.base + ' (finds x100' + (st.lensSpent ? ', lens find at half' : '') + ')',
+      'streak bonus +' + p.streakBonus + ' - wrong clicks =' + (p.wrongCost > 0 ? '-' + p.wrongCost : '0')
+    ];
+    if (p.bankBonus) breakdown.push('lens bank bonus +' + p.bankBonus + ' (last flaw tripled)');
+    if (st.lensBanked) breakdown.push('LENS BANKED: last flaw unaided tripled +' + (p.bankBonus || 200));
+    if (st.lensSpent) breakdown.push('lens spent: one flaw revealed at +50');
+    for (var i = 0; i < breakdown.length; i++) {
+      text(ctx, breakdown[i], W / 2, cy, '600 15px ui-monospace, monospace', '#cfe8ef', 'center');
+      cy += 24;
+    }
+    text(ctx, 'best streak x' + bestStreak + ' - wrong clicks ' + wrong + ' - plate ended at ' + sign(plateEnd),
+      W / 2, cy, '600 14px system-ui, sans-serif', '#9fb4c9', 'center');
+    cy += 30;
+
+    // flaw list, two columns
+    var byId = {};
+    diffs.forEach(function (d) { byId[d.id] = d; });
+    var listTitle, listItems;
+    if (timedOut) {
+      listTitle = 'CAUGHT ' + foundCount + ' · MISSED ' + missedIds.length;
+      listItems = diffs.map(function (d) {
+        var caught = !!found[d.id];
+        return (caught ? 'CAUGHT  ' : 'MISSED  ') + flawDesc(d);
+      });
+    } else {
+      listTitle = foundCount + ' ALTERATIONS EXPOSED';
+      listItems = diffs.map(function (d) { return flawDesc(d); });
+    }
+    text(ctx, listTitle, W / 2, cy, '800 15px system-ui, sans-serif', '#ffd9a0', 'center');
+    cy += 26;
+    var half = Math.ceil(listItems.length / 2);
+    for (var j = 0; j < listItems.length; j++) {
+      var colX = j < half ? px + 60 : px + pw / 2 + 30;
+      var rowY = cy + (j % half) * 24;
+      var missedHere = timedOut && listItems[j].indexOf('MISSED') === 0;
+      text(ctx, (j + 1) + '. ' + listItems[j], colX, rowY,
+        '600 14px system-ui, sans-serif', missedHere ? '#ff8a80' : '#cfe8ef', 'left');
+    }
+    cy += half * 24 + 18;
+
+    var hasNext = (st.sceneId || scene.id || 1) < 24;
+    var btns = [];
+    var nextBtn = { id: 'next', x: W / 2 - 230, y: cy, w: 220, h: 48 };
+    var atlasBtn = { id: 'atlas', x: W / 2 + 10, y: cy, w: 220, h: 48 };
+    button(ctx, nextBtn, hasNext ? 'NEXT SCENE [Tab]' : 'FINISH [Tab]', { primary: true, disabled: !hasNext && !timedOut });
+    button(ctx, atlasBtn, 'ATLAS');
+    btns.push(nextBtn, atlasBtn);
+    registerButtons(app, btns);
+
+    text(ctx, 'elapsed ' + fmtClock(st.elapsedMs != null ? st.elapsedMs : st.elapsed || 0) +
+      (st.hardTimer ? ' · HARD TIMER' : ' · PAR clock'),
+      W / 2, cy + 68, '600 12px system-ui, sans-serif', '#7d90a6', 'center');
+  }
+
+  // ---- SETTLEMENT AUDIT ----------------------------------------------------------------------
+  function campaignTotalsOf(camp) {
+    var t = null;
+    try { if (typeof TT.campaignTotals === 'function') t = TT.campaignTotals(camp); } catch (e) { t = null; }
+    if (t && typeof t.totalScore === 'number') return t;
+    var scenes = (camp && camp.scenes) || {};
+    var out = { cleared: 0, totalScore: 0, finds: 0, wrong: 0, stars: 0, lensBanks: 0, lensSpends: 0, bestStreak: 0, timeouts: 0 };
+    for (var id = 1; id <= 24; id++) {
+      var r = scenes[id];
+      if (!r) continue;
+      out.cleared++;
+      out.totalScore += r.score || 0;
+      out.finds += r.finds || 0;
+      out.wrong += r.wrong || 0;
+      out.stars += r.stars || 0;
+      if (r.lensBanked) out.lensBanks++;
+      if (r.lensSpent) out.lensSpends++;
+      if ((r.bestStreak || 0) > out.bestStreak) out.bestStreak = r.bestStreak;
+      if (r.timedOut) out.timeouts++;
+    }
+    return out;
+  }
+
+  function settlementOf(camp) {
+    var s = null;
+    try { if (typeof TT.settlement === 'function') s = TT.settlement(camp); } catch (e) { s = null; }
+    if (s && s.totals) return s;
+    var t = campaignTotalsOf(camp);
+    var denom = t.finds + t.wrong;
+    return {
+      totals: t,
+      accuracy: denom > 0 ? Math.round((t.finds / denom) * 100) : 0
+    };
+  }
+
+  function drawSettlement(ctx, app, st, now) {
+    var camp = (app && app.campaign) || (st && st.campaign) || { scenes: {} };
+    var audit = settlementOf(camp);
+    var t = audit.totals;
+    var scenes = camp.scenes || {};
+
+    ctx.save();
+    ctx.fillStyle = '#0a0e14';
+    ctx.fillRect(0, 0, W, H);
+    ctx.restore();
+
+    text(ctx, 'SETTLEMENT AUDIT', W / 2, 52, '800 36px system-ui, sans-serif', '#ffd9a0', 'center');
+    text(ctx, '24 scenes · 8 flaws a scene · 192 hidden differences · 6 harbor zones · 2 hunt modes',
+      W / 2, 84, '600 13px system-ui, sans-serif', '#7fb7c9', 'center');
+
+    var px = 90, py = 116, pw = 560, ph = 468;
+    panel(ctx, px, py, pw, ph);
+    var rows = [
+      ['Scenes cleared', t.cleared + ' / 24'],
+      ['Total score (best runs)', String(t.totalScore)],
+      ['Differences found', t.finds + ' / 192'],
+      ['Wrong clicks', String(t.wrong)],
+      ['Accuracy', audit.accuracy + '%'],
+      ['Best streak', 'x' + (t.bestStreak || 0)],
+      ['Lens banked unaided', String(t.lensBanks || 0)],
+      ['Lens spent', String(t.lensSpends || 0)],
+      ['Stars earned', (t.stars || 0) + ' / 72']
+    ];
+    if (t.timeouts) rows.push(['Scenes timed out', String(t.timeouts)]);
+    var ry = py + 40;
+    for (var i = 0; i < rows.length; i++) {
+      text(ctx, rows[i][0], px + 28, ry, '600 16px system-ui, sans-serif', '#9fb4c9', 'left');
+      text(ctx, rows[i][1], px + pw - 28, ry, '800 18px ui-monospace, monospace', '#ffffff', 'right');
+      ctx.save();
+      ctx.strokeStyle = 'rgba(255,255,255,0.08)';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(px + 28, ry + 16);
+      ctx.lineTo(px + pw - 28, ry + 16);
+      ctx.stroke();
+      ctx.restore();
+      ry += 42;
+    }
+    text(ctx, 'Best run of every scene counts. Replays only raise your audit.',
+      px + 28, py + ph - 22, '500 12px system-ui, sans-serif', '#5f7189', 'left');
+
+    // right column: zone progress bars
+    var zx = px + pw + 40, zw = W - zx - 90;
+    panel(ctx, zx, py, zw, ph);
+    text(ctx, 'ZONE PROGRESS', zx + 24, py + 36, '800 17px system-ui, sans-serif', '#ffd9a0', 'left');
+    var zy = py + 78;
+    for (var z = 0; z < 6; z++) {
+      var zCleared = 0, zPts = 0, zStars = 0;
+      for (var v = 0; v < 4; v++) {
+        var rec = scenes[z * 4 + v + 1];
+        if (rec) { zCleared++; zPts += rec.score || 0; zStars += rec.stars || 0; }
+      }
+      text(ctx, zoneName(z), zx + 24, zy, '700 15px system-ui, sans-serif', '#e8f2f7', 'left');
+      text(ctx, zCleared + '/4 - ' + zPts + ' pts', zx + zw - 24, zy,
+        '700 14px ui-monospace, monospace', '#cfe8ef', 'right');
+      ctx.save();
+      rr(ctx, zx + 24, zy + 12, zw - 48, 14, 7);
+      ctx.fillStyle = 'rgba(255,255,255,0.08)';
+      ctx.fill();
+      // Guard zero/tiny progress: a rounded rect narrower than its corner
+      // radius folds into a stray star-shaped artifact at the bar's left
+      // edge. Only round-fill once the fill is wide enough to round.
+      var fillW = (zw - 48) * (zCleared / 4);
+      ctx.fillStyle = '#ffb042';
+      if (fillW >= 14) {
+        rr(ctx, zx + 24, zy + 12, fillW, 14, 7);
+        ctx.fill();
+      } else if (fillW > 0) {
+        ctx.fillRect(zx + 24, zy + 12, fillW, 14);
+      }
+      ctx.restore();
+      text(ctx, zStars + ' / 12 stars', zx + 24, zy + 38, '500 11px system-ui, sans-serif', '#7d90a6', 'left');
+      zy += 64;
+    }
+
+    var btns = [
+      { id: 'title', x: W / 2 - 230, y: 628, w: 210, h: 46 },
+      { id: 'atlas', x: W / 2 + 20, y: 628, w: 210, h: 46 }
+    ];
+    btns[0].action = function () { if (app) { app.screen = 'title'; app.view = 'title'; app.paused = false; } };
+    button(ctx, btns[0], 'TITLE', { primary: true });
+    button(ctx, btns[1], 'ATLAS');
+    registerButtons(app, btns);
+    // Summary sits in the clear gap between panel bottoms (py+ph = 584)
+    // and the buttons (628): never on a border, never under a button.
+    text(ctx, t.cleared + ' of 24 scenes cleared · ' + t.totalScore + ' pts · ' + (t.stars || 0) + ' of 72 stars',
+      W / 2, py + ph + 24, '700 14px ui-monospace, monospace', '#cfe8ef', 'center');
+  }
+
+  // ---- PAUSE ----------------------------------------------------------------------------------
+  function drawPause(ctx, app, st, now) {
+    if (!st || typeof st !== 'object') st = app && app.state;
+    ctx.save();
+    ctx.fillStyle = 'rgba(5,8,12,0.66)';
+    ctx.fillRect(0, 0, W, H);
+    ctx.restore();
+    var px = W / 2 - 300, py = 210, pw = 600, ph = 280;
+    panel(ctx, px, py, pw, ph);
+    text(ctx, 'PAUSED', W / 2, py + 52, '800 38px system-ui, sans-serif', '#ffd9a0', 'center');
+    var elapsed = st && st.elapsedMs != null ? st.elapsedMs : (st && st.elapsed != null ? st.elapsed : 0);
+    var remain = st && typeof TT.remain === 'function' ? TT.remain(st) : '';
+    text(ctx, 'elapsed ' + fmtClock(elapsed) + (remain !== '' ? ' · REMAIN ' + remain : ''),
+      W / 2, py + 96, '600 15px ui-monospace, monospace', '#9fb4c9', 'center');
+    text(ctx, 'Esc or P resumes · M mute · F fullscreen', W / 2, py + 134,
+      '600 15px system-ui, sans-serif', '#cfe8ef', 'center');
+    text(ctx, 'The clock holds still while paused. Take your time and re-scan both plates.',
+      W / 2, py + 162, '500 13px system-ui, sans-serif', '#7d90a6', 'center');
+    var btns = [
+      { id: 'resume', x: W / 2 - 180, y: py + 192, w: 170, h: 48 },
+      { id: 'atlas', x: W / 2 + 10, y: py + 192, w: 170, h: 48 }
+    ];
+    button(ctx, btns[0], 'RESUME', { primary: true });
+    button(ctx, btns[1], 'ATLAS');
+    registerButtons(app, btns);
+  }
+
+  // ---- exports -----------------------------------------------------------------------------------
+  TT.drawTitle = drawTitle;
+  TT.drawTitleScreen = drawTitle;
+  TT.drawAtlas = drawAtlas;
+  TT.drawReward = drawReward;
+  TT.drawRewardCard = drawReward;
+  TT.drawSettlement = drawSettlement;
+  TT.drawSettlementAudit = drawSettlement;
+  TT.drawPause = drawPause;
+  TT.drawPauseOverlay = drawPause;
+  TT.flawDesc = flawDesc;
+})();

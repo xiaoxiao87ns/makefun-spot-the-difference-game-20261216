@@ -1,164 +1,315 @@
-// Play HUD: top bar with the big REMAIN counter, the one-line scoring
-// arithmetic (every number computed from state), the spend-lens / bank-lens
-// choice buttons, and the footer strip whose counts match the title
-// word-for-word.
-(function (g) {
+(function () {
   'use strict';
-  var TT = g.TT = g.TT || {};
+  var TT = (globalThis.TT = globalThis.TT || {});
 
-  TT.arithLine = function (st) {
-    var L = st.line;
-    var s = 'SCORE ' + st.score + ' = ' + L.base + ' base';
-    if (L.streakBonus > 0) s += ' + ' + L.streakBonus + ' streak';
-    if (L.bankBonus > 0) s += ' + ' + L.bankBonus + ' BANK x3';
-    if (L.wrongCount > 0) s += ' -' + (L.wrongCost || 0) + ' wrong';
-    if (L.lensFinds > 0) s += ' (1 lens find at half)';
-    s += '   |   finds x100 + streak - wrong x40 (x80 banked)';
+  // ---- clock formatting -------------------------------------------------------
+  // mm:ss from milliseconds; negative clamps to 0:00. (1:13 for 73000.)
+  function fmtClock(ms) {
+    var v = Math.max(0, Math.floor(ms || 0));
+    var m = Math.floor(v / 60000);
+    var s = Math.floor((v % 60000) / 1000);
+    return m + ':' + (s < 10 ? '0' : '') + s;
+  }
+  TT.fmtClock = fmtClock;
+
+  // ---- scoring arithmetic -------------------------------------------------------
+  // st.line (from state.js) carries the breakdown; fall back to fields on st.
+  function lineParts(st) {
+    var L = (st && st.line) || {};
+    var found = 0;
+    if (st && st.scene && st.scene.diffs && st.found) {
+      found = st.scene.diffs.filter(function (d) { return st.found[d.id]; }).length;
+    } else if (st && typeof st.finds === 'number') {
+      found = st.finds;
+    }
+    var wrongCost = L.wrongCost != null ? L.wrongCost
+      : L.wrong != null ? L.wrong
+      : (st && st.wrongCost != null ? st.wrongCost
+      : (st && st.wrong ? st.wrong * (st.banked ? 80 : 40) : 0));
+    var streakBonus = L.streakBonus != null ? L.streakBonus
+      : L.streak != null ? L.streak
+      : (st && st.streakBonus != null ? st.streakBonus : 0);
+    var bankBonus = L.bankBonus != null ? L.bankBonus : 0;
+    var base = L.base != null ? L.base : null;
+    if (base == null) {
+      // derive: score = base + streakBonus + bankBonus - wrongCost
+      var score = st && typeof st.score === 'number' ? st.score : 0;
+      base = score - streakBonus - bankBonus + wrongCost;
+      if (base < 0 && found > 0) base = found * 100 - ((st && st.lensSpent) ? 50 : 0);
+    }
+    return {
+      base: base,
+      streakBonus: streakBonus,
+      wrongCost: wrongCost,
+      bankBonus: bankBonus,
+      found: found
+    };
+  }
+  TT.lineParts = lineParts;
+
+  // The one printed arithmetic line. Numbers always come from st.line/st.
+  function arithLine(st) {
+    var p = lineParts(st);
+    var score = st && typeof st.score === 'number' ? st.score : 0;
+    var banked = !!(st && st.banked);
+    var s = 'SCORE ' + score + ' = ' + p.base + ' base + ' + p.streakBonus + ' streak';
+    if (p.bankBonus) s += ' + ' + p.bankBonus + ' bank';
+    s += ' -' + p.wrongCost + ' wrong | finds x100 + streak - wrong x40' + (banked ? ' (x80 banked)' : '');
     return s;
-  };
+  }
+  TT.arithLine = arithLine;
 
-  function button(ctx, r, label1, label2, fill, dim, textColor) {
-    ctx.save();
-    ctx.fillStyle = dim ? '#3a332a' : fill;
+  // ---- layout -------------------------------------------------------------------
+  var W = 1280;
+  var BTN_Y = 552;
+  var BTN_H = 64;
+  var BTN_W = 300;
+  var BTN_GAP = 16;
+  var BTN_X0 = 24;
+
+  function buttonRects() {
+    var total = BTN_W * 4 + BTN_GAP * 3;
+    var x0 = (W - total) / 2;
+    return [
+      { id: 'loupe', x: x0, y: BTN_Y, w: BTN_W, h: BTN_H },
+      { id: 'seal', x: x0 + (BTN_W + BTN_GAP), y: BTN_Y, w: BTN_W, h: BTN_H },
+      { id: 'timer', x: x0 + (BTN_W + BTN_GAP) * 2, y: BTN_Y, w: BTN_W, h: BTN_H },
+      { id: 'pause', x: x0 + (BTN_W + BTN_GAP) * 3, y: BTN_Y, w: BTN_W, h: BTN_H }
+    ];
+  }
+  TT.hudButtonRects = buttonRects;
+  TT.HUD_BUTTONS = buttonRects();
+
+  // ---- drawing helpers ------------------------------------------------------------
+  function rr(ctx, x, y, w, h, r) {
     ctx.beginPath();
-    ctx.roundRect(r.x, r.y, r.w, r.h, 12);
+    ctx.moveTo(x + r, y);
+    ctx.lineTo(x + w - r, y);
+    ctx.arcTo(x + w, y, x + w, y + r, r);
+    ctx.lineTo(x + w, y + h - r);
+    ctx.arcTo(x + w, y + h, x + w - r, y + h, r);
+    ctx.lineTo(x + r, y + h);
+    ctx.arcTo(x, y + h, x, y + h - r, r);
+    ctx.lineTo(x, y + r);
+    ctx.arcTo(x, y, x + r, y, r);
+    ctx.closePath();
+  }
+
+  function text(ctx, str, x, y, font, color, align) {
+    ctx.font = font;
+    ctx.fillStyle = color;
+    ctx.textAlign = align || 'left';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(str, x, y);
+  }
+
+  function sign(n) {
+    n = Math.round(n || 0);
+    return (n >= 0 ? '+' : '') + n;
+  }
+
+  var ZONE_FALLBACK = ['Harbor Dawn', 'Market Row', 'Lantern Festival', 'Boatyard', 'Lighthouse Point', 'Night Pier'];
+
+  function zoneName(st) {
+    var scene = st && st.scene;
+    var zi = null;
+    if (scene && typeof scene.zoneIdx === 'number') zi = scene.zoneIdx;
+    else if (st && typeof st.sceneId === 'number') zi = Math.floor((st.sceneId - 1) / 4);
+    else if (st && st.scene && typeof st.scene.id === 'number') zi = Math.floor((st.scene.id - 1) / 4);
+    if (zi == null || zi < 0) return '';
+    var z = TT.ZONES && TT.ZONES[zi];
+    if (z) return z.name || z.title || z.label || '';
+    return ZONE_FALLBACK[zi] || '';
+  }
+
+  function variantName(st) {
+    var scene = st && st.scene;
+    if (scene) {
+      if (scene.epithet) return scene.epithet;
+      if (scene.variantName) return scene.variantName;
+      if (scene.name) {
+        var zn2 = zoneName(st);
+        var nm = scene.name;
+        if (zn2 && nm.indexOf(zn2) === 0) return nm.slice(zn2.length).replace(/^[\s:·-]+/, '');
+        return nm;
+      }
+      if (typeof scene.variantIdx === 'number') return 'Variant ' + (scene.variantIdx + 1);
+      if (typeof scene.variant === 'number') return 'Variant ' + (scene.variant + 1);
+    }
+    return '';
+  }
+
+  function sceneNumber(st) {
+    if (st && typeof st.sceneId === 'number') return st.sceneId;
+    if (st && st.scene && typeof st.scene.id === 'number') return st.scene.id;
+    return 0;
+  }
+
+  // ---- top bar ---------------------------------------------------------------------
+  function drawTopBar(ctx, st) {
+    var W2 = 1280;
+    // bar background
+    ctx.save();
+    ctx.fillStyle = '#0d1119';
+    ctx.fillRect(0, 0, W2, 84);
+    ctx.fillStyle = '#ffb042';
+    ctx.fillRect(0, 82, W2, 2);
+    ctx.restore();
+
+    // left: brand + zone + scene
+    text(ctx, 'TWIN TIDE', 24, 20, '800 22px system-ui, sans-serif', '#ffd9a0', 'left');
+    text(ctx, 'HARBOR PRINT AUTHENTICATION DESK', 24, 42, '600 10px system-ui, sans-serif', '#7fb7c9', 'left');
+    var zn = zoneName(st);
+    var vn = variantName(st);
+    var zoneLine = zn ? (vn ? zn + ' · ' + vn : zn) : vn;
+    var n = sceneNumber(st);
+    var sub = zoneLine;
+    if (n) sub += (sub ? '   ' : '') + 'Scene ' + n + ' of 24';
+    if (sub) text(ctx, sub, 24, 64, '600 12px system-ui, sans-serif', '#cfe8ef', 'left');
+
+    // centre: huge REMAIN + 8 pips
+    var remain = typeof TT.remain === 'function' ? TT.remain(st) : 8 - ((st && st.scene && st.found)
+      ? st.scene.diffs.filter(function (d) { return st.found[d.id]; }).length : 0);
+    var foundCount = 8 - remain;
+    text(ctx, 'REMAIN ' + remain, W2 / 2, 30, '800 34px system-ui, sans-serif', '#ffffff', 'center');
+    var pipR = 7, pipGap = 26;
+    var pipTotal = 8 * pipGap - pipGap + pipR * 2;
+    var pipX0 = W2 / 2 - pipTotal / 2 + pipR;
+    for (var i = 0; i < 8; i++) {
+      var px = pipX0 + i * pipGap;
+      ctx.save();
+      ctx.beginPath();
+      ctx.arc(px, 62, pipR, 0, Math.PI * 2);
+      if (i < foundCount) {
+        ctx.fillStyle = '#ffcd40';
+        ctx.fill();
+        ctx.strokeStyle = '#8a6500';
+      } else {
+        ctx.fillStyle = 'rgba(255,255,255,0.10)';
+        ctx.fill();
+        ctx.strokeStyle = 'rgba(255,255,255,0.45)';
+      }
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // right: score, mode clock, streak/wrong/elapsed
+    var score = st && typeof st.score === 'number' ? st.score : 0;
+    text(ctx, String(score), W2 - 24, 22, '800 30px ui-monospace, monospace', '#ffd9a0', 'right');
+    var elapsed = st && st.elapsedMs != null ? st.elapsedMs : (st && st.elapsed != null ? st.elapsed : 0);
+    var modeLine, modeColor = '#cfe8ef';
+    if (st && st.hardTimer) {
+      var left = st.timerMsLeft != null ? st.timerMsLeft : 0;
+      modeLine = 'HARD TIMER ' + fmtClock(left);
+      if (left < 30000) modeColor = '#ff5a4e';
+    } else {
+      modeLine = 'PAR ' + fmtClock(elapsed) + ' / 1:30';
+      if (elapsed > 90000) modeColor = '#ff5a4e';
+    }
+    text(ctx, modeLine, W2 - 24, 48, '800 15px ui-monospace, monospace', modeColor, 'right');
+    var streak = st && typeof st.streak === 'number' ? st.streak : 0;
+    var wrong = st && typeof st.wrong === 'number' ? st.wrong : 0;
+    var wrongCost = lineParts(st).wrongCost;
+    var small = 'STREAK x' + streak + '  WRONG x' + wrong + ' (-' + wrongCost + ')  ELAPSED ' + fmtClock(elapsed);
+    text(ctx, small, W2 - 24, 68, '600 11px ui-monospace, monospace', '#8fa3b8', 'right');
+  }
+
+  // ---- arithmetic line + plate note --------------------------------------------------
+  function drawArith(ctx, st) {
+    var plateShown = st ? (st.plateShown || 0) : 0;
+    text(ctx, 'PLATE ' + sign(plateShown) + ' - slides every find', 24, 532,
+      '600 12px system-ui, sans-serif', '#ffb042', 'left');
+    text(ctx, arithLine(st), 640, 532, '700 15px ui-monospace, monospace', '#e8f2f7', 'center');
+  }
+
+  // ---- buttons -----------------------------------------------------------------------
+  function drawButton(ctx, rect, opts) {
+    var x = rect.x, y = rect.y, w = rect.w, h = rect.h;
+    ctx.save();
+    rr(ctx, x, y, w, h, 10);
+    ctx.fillStyle = opts.disabled ? '#141a24' : (opts.active ? '#2c1c08' : '#1a2230');
     ctx.fill();
-    ctx.lineWidth = 3; ctx.strokeStyle = dim ? '#6b5f4c' : '#1c1408'; ctx.stroke();
-    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-    ctx.fillStyle = dim ? '#9c8f78' : (textColor || '#1c1408');
-    ctx.font = 'bold 20px Verdana, sans-serif';
-    ctx.fillText(label1, r.x + r.w / 2, r.y + r.h / 2 - 11);
-    ctx.font = '13px Verdana, sans-serif';
-    ctx.fillText(label2, r.x + r.w / 2, r.y + r.h / 2 + 14);
+    ctx.strokeStyle = opts.disabled ? '#2a3444' : (opts.active ? '#ffb042' : '#3d4c63');
+    ctx.lineWidth = opts.active ? 2.5 : 1.5;
+    ctx.stroke();
+    var titleColor = opts.disabled ? '#5c6b80' : '#ffffff';
+    var lx = x + 16;
+    if (opts.glyph && typeof TT.drawLoupeGlyph === 'function') {
+      try { TT.drawLoupeGlyph(ctx, x + 28, y + h / 2 - 4, 12); } catch (e) { /* glyph optional */ }
+      lx = x + 50;
+    }
+    text(ctx, opts.title, lx, y + 22, '800 16px system-ui, sans-serif', titleColor, 'left');
+    text(ctx, opts.sub, lx, y + 44, '600 11px system-ui, sans-serif', opts.disabled ? '#4c5a6e' : '#9fb4c9', 'left');
     ctx.restore();
   }
 
-  TT.drawHud = function (ctx, app) {
-    var lay = TT.playLayout();
-    var st = app.state;
+  function drawButtons(ctx, st, app) {
+    var rects = buttonRects();
+    TT.HUD_BUTTONS = rects;
+    var hover = app && app.hover;
+    function hot(r) {
+      return !!(hover && hover.x >= r.x && hover.x <= r.x + r.w && hover.y >= r.y && hover.y <= r.y + r.h);
+    }
+
+    // UV LOUPE [L]
+    var loupeSpent = !!(st && st.lensSpent);
+    var sealed = !!(st && st.banked);
+    drawButton(ctx, rects[0], {
+      title: loupeSpent ? 'LOUPE SPENT' : (sealed ? 'SEALED UNREAD' : 'UV LOUPE [L]'),
+      sub: loupeSpent ? 'already spent this scene' : (sealed ? 'banked - last flaw pays x3' : 'reveal 1 flaw at HALF score'),
+      glyph: true,
+      disabled: loupeSpent || sealed,
+      active: hot(rects[0]) && !loupeSpent && !sealed
+    });
+
+    // SEAL UNREAD [B]
+    drawButton(ctx, rects[1], {
+      title: sealed ? 'SEALED UNREAD' : 'SEAL UNREAD [B]',
+      sub: sealed ? 'banked - wrong clicks x80' : 'seal it: last pays x3, wrong x80, plate slides more',
+      disabled: sealed || loupeSpent,
+      active: sealed || hot(rects[1])
+    });
+
+    // TIMER [T]
+    var hard = !!(st && st.hardTimer);
+    drawButton(ctx, rects[2], {
+      title: 'TIMER [T]',
+      sub: hard ? 'ON: 2:00 hard' : 'PAR 1:30 clock',
+      active: hard || hot(rects[2])
+    });
+
+    // PAUSE [Esc]
+    drawButton(ctx, rects[3], {
+      title: 'PAUSE [Esc]',
+      sub: 'P pause - M mute - F full',
+      active: hot(rects[3])
+    });
+  }
+
+  // ---- footer --------------------------------------------------------------------------
+  function drawFooter(ctx) {
+    ctx.save();
+    ctx.fillStyle = '#0d1119';
+    ctx.fillRect(0, 678, 1280, 42);
+    ctx.fillStyle = '#ffb042';
+    ctx.fillRect(0, 678, 1280, 2);
+    ctx.restore();
+    text(ctx, '24 scenes · 8 flaws a scene · 192 hidden differences · 6 harbor zones · 2 hunt modes',
+      24, 700, '600 13px system-ui, sans-serif', '#cfe8ef', 'left');
+    text(ctx, 'Click a flaw on either plate · L loupe · B seal · T timer · Tab next · Esc pause',
+      1280 - 24, 700, '600 12px system-ui, sans-serif', '#7d90a6', 'right');
+  }
+
+  // ---- main entry -------------------------------------------------------------------------
+  function drawHUD(ctx, app, st, now) {
     if (!st) return;
-
-    // top bar
-    ctx.fillStyle = '#241a10';
-    ctx.fillRect(0, 0, 1280, 96);
-    ctx.fillStyle = '#ffb02e';
-    ctx.fillRect(0, 92, 1280, 4);
-
-    ctx.textBaseline = 'middle';
-    ctx.textAlign = 'left';
-    ctx.fillStyle = '#ffb02e';
-    ctx.font = 'bold 26px Verdana, sans-serif';
-    ctx.fillText('TWIN TIDE', 18, 26);
-    ctx.font = '15px Verdana, sans-serif';
-    ctx.fillStyle = '#e8d9bd';
-    ctx.fillText(st.meta.name, 18, 54);
-    ctx.font = '12px Verdana, sans-serif';
-    ctx.fillStyle = '#9c8f78';
-    ctx.fillText('Scene ' + st.sceneId + ' of 24', 18, 76);
-
-    // REMAIN counter, big and centred above the plates (never over them)
-    var remain = TT.remain(st);
-    ctx.textAlign = 'center';
-    ctx.fillStyle = '#ff5d47';
-    ctx.font = 'bold 54px Verdana, sans-serif';
-    ctx.fillText('REMAIN ' + remain, 640, 40);
-    // 8 pips: filled gold = found, hollow = still hidden
-    for (var i = 0; i < 8; i++) {
-      var px = 640 - 84 + i * 24;
-      ctx.beginPath(); ctx.arc(px, 78, 8, 0, Math.PI * 2);
-      if (i < st.foundOrder.length) {
-        ctx.fillStyle = '#ffb02e'; ctx.fill();
-        ctx.lineWidth = 2; ctx.strokeStyle = '#1c1408'; ctx.stroke();
-      } else {
-        ctx.lineWidth = 2; ctx.strokeStyle = '#ff5d47'; ctx.stroke();
-      }
-    }
-
-    // score + streak, right
-    ctx.textAlign = 'right';
-    ctx.fillStyle = '#f5ead6';
-    ctx.font = 'bold 34px Verdana, sans-serif';
-    ctx.fillText(String(st.score), 1262, 32);
-    ctx.font = '15px Verdana, sans-serif';
-    ctx.fillStyle = '#e8d9bd';
-    // in HARD TIMER mode the countdown owns this line; streak rides the
-    // small line below instead (see clock block)
-    if (!st.hardTimer) ctx.fillText('STREAK x' + st.streak + '   BEST x' + st.bestStreak, 1262, 62);
-    ctx.font = '12px Verdana, sans-serif';
-    var elapsedSec = Math.floor((app.sceneElapsed || 0) / 1000);
-    var clockText = TT.fmtClock(app.sceneElapsed || 0);
-    if (st.hardTimer) {
-      // HARD TIMER mode: the 2:00 countdown takes the streak line's
-      // place and runs large; under 0:30 it turns red. At 0:00 the
-      // scene ends (state.js) with the score kept and misses shown.
-      var leftMs = st.timerMsLeft || 0;
-      ctx.fillStyle = leftMs < 30000 ? '#ff5d47' : '#ffb02e';
-      var tSize = 30 + (leftMs < 30000 ? Math.round(3 * Math.sin((app.time || 0) / 90)) : 0);
-      ctx.font = 'bold ' + tSize + 'px Verdana, sans-serif';
-      ctx.fillText('HARD TIMER ' + TT.fmtClock(leftMs), 1262, 60);
-      ctx.font = '12px Verdana, sans-serif';
-      ctx.fillStyle = '#9c8f78';
-      ctx.fillText('STREAK x' + st.streak + '   WRONG x' + st.wrong + (st.banked ? ' (-80)' : ' (-40)') + '   ELAPSED ' + clockText, 1262, 82);
-    } else {
-      // Par clock: every scene carries a 1:30 par. Beating par is the
-      // speedrun target; running past it turns the clock red. No hard
-      // limit and no score change - par is a visible target, the
-      // elapsed clock stays honest (holds in pause).
-      ctx.fillStyle = elapsedSec > 90 ? '#ff5d47' : '#9c8f78';
-      ctx.fillText('WRONG x' + st.wrong + (st.banked ? ' (-80 banked each)' : ' (-40 each)') + '   TIME ' + clockText + ' / PAR 1:30 - T: HARD TIMER', 1262, 82);
-    }
-
-    // wrong flash vignette edge
-    if (app.wrongFlashUntil && app.time < app.wrongFlashUntil) {
-      ctx.strokeStyle = 'rgba(255,60,40,0.85)';
-      ctx.lineWidth = 10;
-      ctx.strokeRect(5, 5, 1270, 710);
-    }
-
-    // arithmetic line
-    ctx.fillStyle = '#1e150c';
-    ctx.fillRect(lay.arith.x, lay.arith.y, lay.arith.w, lay.arith.h);
-    ctx.strokeStyle = '#6b5f4c'; ctx.lineWidth = 2;
-    ctx.strokeRect(lay.arith.x, lay.arith.y, lay.arith.w, lay.arith.h);
-    ctx.textAlign = 'center';
-    ctx.fillStyle = '#f5ead6';
-    ctx.font = 'bold 23px Verdana, sans-serif';
-    ctx.fillText(TT.arithLine(st), 640, lay.arith.y + lay.arith.h / 2 + 1);
-
-    // the one-lens choice: real buttons with real states
-    var lensDim = st.lensSpent || st.banked || st.cleared;
-    var lensLabel1 = st.lensSpent ? 'LENS SPENT' : (st.banked ? 'LENS LOCKED BY BANK' : 'SPEND LENS [L]');
-    var lensLabel2 = st.lensSpent ? 'revealed 1 flaw at +50' : (st.banked ? 'banked away unused' : 'reveal 1 flaw at HALF score (+50)');
-    button(ctx, lay.lensBtn, lensLabel1, lensLabel2, '#35d3e8', lensDim);
-
-    var bankDim = st.lensSpent || st.cleared;
-    var bankLabel1 = st.banked ? 'LENS BANKED' : 'BANK LENS [B]';
-    var bankLabel2 = st.banked ? 'last flaw unaided pays TRIPLE (+200)' : 'seal it: last pays x3, wrong x80, plate slides more';
-    button(ctx, lay.bankBtn, bankLabel1, bankLabel2, '#ffb02e', bankDim && !st.banked);
-
-    button(ctx, lay.timerBtn, 'TIMER [T]', st.hardTimer ? 'ON: 2:00 hard' : 'OFF: par hunt', st.hardTimer ? '#ff5d47' : '#35d3e8', false, '#1c1408');
-
-    button(ctx, lay.pauseBtn, 'PAUSE [Esc]', 'P pause - M mute - F full', '#6b5f4c', false, '#f5ead6');
-
-    // plate readout, short enough to clear the lens button
-    ctx.textAlign = 'left';
-    ctx.font = 'bold 14px Verdana, sans-serif';
-    ctx.fillStyle = '#ffb02e';
-    ctx.fillText('PLATE ' + (st.plate >= 0 ? '+' : '') + st.plate + (st.banked ? ' - BANKED: slides harder, wrong x80' : ' - slides every find'), 18, lay.choices.y + 40);
-
-    // footer strip: counts identical to the title, word for word
-    ctx.fillStyle = '#241a10';
-    ctx.fillRect(lay.footer.x, lay.footer.y, lay.footer.w, lay.footer.h);
-    ctx.fillStyle = '#ffb02e';
-    ctx.fillRect(0, lay.footer.y, 1280, 3);
-    ctx.textAlign = 'left';
-    ctx.font = 'bold 17px Verdana, sans-serif';
-    ctx.fillStyle = '#f5ead6';
-    ctx.fillText(TT.COUNTS_LINE, 18, lay.footer.y + 25);
-    ctx.textAlign = 'right';
-    ctx.font = '13px Verdana, sans-serif';
-    ctx.fillStyle = '#9c8f78';
-    ctx.fillText('Click a plate - L lens - B bank - T timer - Tab next - M mute - F full', 1262, lay.footer.y + 25);
-    ctx.textAlign = 'left';
-  };
-})(typeof window !== 'undefined' ? window : globalThis);
+    drawTopBar(ctx, st);
+    drawArith(ctx, st);
+    drawButtons(ctx, st, app);
+    drawFooter(ctx);
+  }
+  TT.drawHUD = drawHUD;
+  TT.renderHUD = drawHUD;
+  TT.drawHud = drawHUD;
+})();

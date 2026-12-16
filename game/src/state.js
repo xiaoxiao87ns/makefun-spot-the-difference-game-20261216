@@ -1,315 +1,509 @@
-// Twin Tide rules: scene state, scoring arithmetic, the sliding tide-plate,
-// fog patches, the one-lens spend-or-bank choice, campaign save/load and
-// the settlement audit. Every number shown on screen is computed here.
-//
-// Scoring (printed on the playfield as one arithmetic line):
-//   manual find  +100, plus streak bonus min(streak,9) x10
-//   lens find    +50 (half of 100, streak untouched), once per scene
-//   sealed bank (press B): last find unaided pays +200 extra (base tripled),
-//     but wrong clicks then cost -80 and the plate slides harder every find
-//   wrong click  -40 (-80 while banked), streak reset, fog, plate jolts
-// The right plate nudges after every find and jolts on a wrong click, so
-// differences physically move and must be re-scanned.
-//
-// Hunt modes (2): the default PAR clock only measures elapsed time
-// against a 1:30 par and never ends a scene. Pressing T before the
-// first click of a scene switches to HARD TIMER: a 2:00 countdown per
-// scene. At 0:00 the scene ends at once - the score stands, every
-// unfound flaw is recorded as missed (shown on the plates and the
-// reward card), and the scene counts as cleared-as-timeout.
-(function (g) {
-  'use strict';
-  var TT = g.TT = g.TT || {};
+// Twin Tide scene state: scoring arithmetic, tide plate, fog, loupe/bank,
+// hunt modes and hard-timer countdown, campaign save/load and settlement.
+(function () {
+  var root = typeof window !== 'undefined' ? window : globalThis;
+  var TT = root.TT || (root.TT = {});
 
-  TT.TITLE_LINE = 'Twin Tide: bank the last find unaided or spend the one lens · 24 scenes · 8 flaws a scene · 192 hidden differences · 6 harbor zones · 2 hunt modes';
+  TT.TITLE_LINE = 'Twin Tide: authenticate the twin harbor prints — spend the UV loupe or seal it unread · 24 scenes · 8 flaws a scene · 192 hidden differences · 6 harbor zones · 2 hunt modes';
   TT.COUNTS_LINE = '24 scenes · 8 flaws a scene · 192 hidden differences · 6 harbor zones · 2 hunt modes';
   TT.TITLE_COUNTS = { scenes: 24, perScene: 8, total: 192, zones: 6, modes: 2 };
+  TT.TIMER_MS = 120000;
+  TT.PAR_MS = 90000;
+  TT.FOG_MS = 4000;
+  var SAVE_KEY = 'twin-tide-v1';
+  TT.SAVE_KEY = SAVE_KEY;
 
-  TT.SCORE = { FIND: 100, WRONG: 40, BANK_WRONG: 80, LENS_FIND: 50, STREAK_STEP: 10, STREAK_CAP: 9, BANK_BONUS: 200 };
-  TT.TIMER_MS = 120000; // HARD TIMER: 2:00 countdown per scene
-  TT.PAR_MS = 90000;    // PAR clock target: 1:30 (visual only, never ends a scene)
-  TT.fmtClock = function (ms) {
-    var s = Math.max(0, Math.ceil(ms / 1000));
-    return Math.floor(s / 60) + ':' + ('0' + (s % 60)).slice(-2);
-  };
-  TT.wrongCost = function (st) { return st.banked ? TT.SCORE.BANK_WRONG : TT.SCORE.WRONG; };
-  TT.FOG_MS = 3500;
-  TT.PLATE_MAX = 30;
-  var NUDGES = [10, -8, 12, -6, 14, -10, 8, -12];
+  var FIND_POINTS = 100;
+  var LENS_POINTS = 50;
+  var BANK_BONUS = 200;
+  var WRONG_COST = 40;
+  var BANKED_WRONG_COST = 80;
+  var BANK_EXTRA = 6;
+  var WRONG_JOLT = 20;
+  var NUDGE_MAGS = [10, 8, 12, 6, 14, 10, 8, 12];
 
-  TT.starsFor = function (score) {
-    if (score >= 900) return 3;
-    if (score >= 620) return 2;
+  function perScene() {
+    return (typeof TT.DIFFS_PER_SCENE === 'number' && TT.DIFFS_PER_SCENE > 0) ? TT.DIFFS_PER_SCENE : 8;
+  }
+  function starsFor(score) {
+    var s = Number(score) || 0;
+    if (s >= 900) return 3;
+    if (s >= 620) return 2;
     return 1;
-  };
+  }
+  TT.starsFor = starsFor;
 
-  TT.newSceneState = function (sceneId) {
+  function fmtClock(ms) {
+    var v = Number(ms) || 0;
+    if (v < 0) v = 0;
+    var s = Math.round(v / 1000);
+    var m = Math.floor(s / 60);
+    var r = s - m * 60;
+    return m + ':' + (r < 10 ? '0' : '') + r;
+  }
+  TT.fmtClock = fmtClock;
+
+  function num(v, dflt) {
+    var n = Number(v);
+    return isNaN(n) ? dflt : n;
+  }
+
+  function rebuildLine(st) {
+    var total = st.manualFinds + st.lensFinds;
+    var gross = total * FIND_POINTS;
+    var lensAdj = -(FIND_POINTS - LENS_POINTS) * st.lensFinds;
+    var streakBonus = st.streakBonusTotal || 0;
+    var wrongCost = st.wrongCostTotal || 0;
+    var bankBonus = st.bankBonus || 0;
+    var score = gross + lensAdj + streakBonus - wrongCost + bankBonus;
+    st.score = score;
+    st.stars = starsFor(score);
+    st.finds = total;
+    st.findCount = total;
+    st.remain = Math.max(0, perScene() - total);
+    st.streakBonus = streakBonus;
+    st.line = {
+      finds: total,
+      manualFinds: st.manualFinds,
+      lensFinds: st.lensFinds,
+      findBase: gross,
+      grossFindPts: gross,
+      basePts: gross,
+      findPts: gross + lensAdj,
+      netFindPts: gross + lensAdj,
+      lensAdj: lensAdj,
+      lensPenalty: -lensAdj,
+      lensPts: st.lensFinds * LENS_POINTS,
+      streakBonus: streakBonus,
+      streakPts: streakBonus,
+      wrong: st.wrong,
+      wrongCount: st.wrong,
+      wrongs: st.wrong,
+      wrongCost: wrongCost,
+      wrongPenalty: wrongCost,
+      wrongPts: -wrongCost,
+      bankBonus: bankBonus,
+      bank: bankBonus,
+      score: score,
+      total: score,
+      remain: st.remain
+    };
+    return st.line;
+  }
+
+  function lineCheck(st) {
+    if (!st || !st.line) return false;
+    var L = st.line;
+    var expected = L.findBase + L.lensAdj + L.streakBonus - L.wrongCost + L.bankBonus;
+    var fromCounters = (st.manualFinds + st.lensFinds) * FIND_POINTS
+      - (FIND_POINTS - LENS_POINTS) * st.lensFinds
+      + (st.streakBonusTotal || 0) - (st.wrongCostTotal || 0) + (st.bankBonus || 0);
+    return expected === st.score && fromCounters === st.score
+      && L.score === st.score && L.finds === (st.manualFinds + st.lensFinds);
+  }
+  TT.lineCheck = lineCheck;
+
+  function arithLine(st) {
+    if (!st) return '';
+    var L = st.line || rebuildLine(st);
+    var s = 'SCORE ' + st.score + ' = ' + L.findBase + ' + ' + L.streakBonus + ' streak -' + L.wrongCost + ' wrong';
+    if (L.lensAdj) s += ' ' + L.lensAdj + ' lens';
+    if (L.bankBonus) s += ' +' + L.bankBonus + ' BANK';
+    return s;
+  }
+  TT.arithLine = arithLine;
+
+  function remain(st) {
+    if (!st) return perScene();
+    return Math.max(0, perScene() - (st.manualFinds + st.lensFinds));
+  }
+  TT.remain = remain;
+
+  function newSceneState(sceneId, hardOpt) {
     var scene = TT.buildScene(sceneId);
-    return {
+    var hard = false;
+    if (typeof hardOpt === 'boolean') hard = hardOpt;
+    else if (hardOpt && typeof hardOpt === 'object' && typeof hardOpt.hardTimer === 'boolean') hard = hardOpt.hardTimer;
+    var order = [];
+    var st = {
       sceneId: sceneId,
+      id: sceneId,
       scene: scene,
-      meta: scene.meta,
       found: {},
-      foundOrder: [],
+      foundOrder: order,
+      foundIds: order,
       score: 0,
+      stars: 1,
       streak: 0,
       bestStreak: 0,
+      streakBonusTotal: 0,
+      streakBonus: 0,
       wrong: 0,
+      wrongCount: 0,
+      wrongCostTotal: 0,
+      manualFinds: 0,
+      lensFinds: 0,
       finds: 0,
-      lensAvailable: true,
+      findCount: 0,
+      findSeq: 0,
       lensSpent: false,
+      lensUsed: false,
       banked: false,
+      sealed: false,
       lensBanked: false,
+      bankBonus: 0,
+      bankBonusPaid: false,
+      plate: 0,
+      plateShown: 0,
+      plateTarget: 0,
+      fogs: [],
       cleared: false,
       timedOut: false,
       missed: [],
-      hardTimer: false,
+      hardTimer: hard,
       timerMsLeft: TT.TIMER_MS,
-      stars: 0,
-      plate: 0,
-      plateShown: 0,
-      fogs: [],
-      line: { base: 0, streakBonus: 0, bankBonus: 0, wrongCount: 0, wrongCost: 0, lensFinds: 0, manualFinds: 0 },
-      lastEvent: null
+      timerMs: TT.TIMER_MS,
+      parMs: TT.PAR_MS,
+      elapsedMs: 0,
+      firstClickDone: false,
+      clicked: false,
+      remain: perScene(),
+      line: null
     };
-  };
-
-  TT.remain = function (st) { return st.scene.diffs.length - st.foundOrder.length; };
-
-  TT.settlePlate = function (st) { st.plateShown = st.plate; };
-
-  function nudgePlate(st) {
-    // st.finds already includes the find that triggered this nudge, so the
-    // first find of a scene uses NUDGES[0].
-    var k = Math.max(0, st.finds + st.line.lensFinds - 1);
-    var d = NUDGES[Math.min(k, NUDGES.length - 1)];
-    // A sealed bank makes the tide run harder: every nudge grows by 6.
-    if (st.banked) d += (d >= 0 ? 6 : -6);
-    st.plate = Math.max(-TT.PLATE_MAX, Math.min(TT.PLATE_MAX, st.plate + d));
+    rebuildLine(st);
+    return st;
   }
+  TT.newSceneState = newSceneState;
 
-  function joltPlate(st) {
-    var d = (st.wrong % 2 === 1) ? 20 : -20;
-    st.plate = Math.max(-TT.PLATE_MAX, Math.min(TT.PLATE_MAX, st.plate + d));
-  }
-
-  function finishIfClear(st) {
-    if (TT.remain(st) === 0 && !st.cleared) {
-      st.cleared = true;
-      st.timedOut = false;
-      st.stars = TT.starsFor(st.score);
-      st.lensBanked = !!st.banked && !st.lensSpent;
+  function clickAt(st, side, x, y, now) {
+    if (!st || st.cleared || st.timedOut) return { result: 'ignored', pts: 0, diff: null };
+    var t = (typeof now === 'number' && !isNaN(now)) ? now : 0;
+    var isRight = (side === 'R' || side === 'right' || side === 1);
+    var shown = (typeof st.plateShown === 'number') ? st.plateShown : 0;
+    var localX = isRight ? x - shown : x;
+    var localY = y;
+    var diffs = (st.scene && st.scene.diffs) || [];
+    var best = null;
+    var bestD2 = Infinity;
+    var i;
+    var d;
+    var cx;
+    var cy;
+    var dx;
+    var dy;
+    var d2;
+    for (i = 0; i < diffs.length; i++) {
+      d = diffs[i];
+      cx = isRight ? d.rx : d.lx;
+      cy = isRight ? d.ry : d.ly;
+      dx = localX - cx;
+      dy = localY - cy;
+      d2 = dx * dx + dy * dy;
+      if (d2 < bestD2) { bestD2 = d2; best = d; }
     }
+    var hitR = 60;
+    if (best && typeof best.r === 'number') hitR = Math.max(40, Math.min(best.r, 62));
+    if (best && bestD2 <= hitR * hitR) {
+      if (st.found[best.id]) return { result: 'already', pts: 0, diff: best };
+      st.firstClickDone = true;
+      st.clicked = true;
+      var bonus = Math.min(90, st.streak * 10);
+      st.streakBonusTotal += bonus;
+      st.streak += 1;
+      if (st.streak > st.bestStreak) st.bestStreak = st.streak;
+      st.manualFinds += 1;
+      st.found[best.id] = true;
+      st.foundOrder.push(best.id);
+      st.findSeq += 1;
+      var mag = NUDGE_MAGS[st.findSeq - 1];
+      if (typeof mag !== 'number') mag = 8;
+      var dir = (st.findSeq % 2 === 1) ? 1 : -1;
+      var delta = dir * mag;
+      if (st.banked) delta += dir * BANK_EXTRA;
+      st.plate += delta;
+      st.plateTarget = st.plate;
+      var bankPaid = 0;
+      if (st.banked && (st.manualFinds + st.lensFinds) >= perScene()) {
+        st.bankBonus = BANK_BONUS;
+        st.bankBonusPaid = true;
+        bankPaid = BANK_BONUS;
+      }
+      rebuildLine(st);
+      if (st.manualFinds + st.lensFinds >= perScene()) st.cleared = true;
+      return {
+        result: 'find',
+        pts: FIND_POINTS + bonus + bankPaid,
+        diff: best,
+        streakBonus: bonus,
+        bankBonus: bankPaid,
+        side: isRight ? 'R' : 'L'
+      };
+    }
+    st.firstClickDone = true;
+    st.clicked = true;
+    var cost = st.banked ? BANKED_WRONG_COST : WRONG_COST;
+    st.wrong += 1;
+    st.wrongCount = st.wrong;
+    st.wrongCostTotal += cost;
+    st.streak = 0;
+    st.fogs.push({
+      side: isRight ? 'R' : 'L',
+      x: localX,
+      y: localY,
+      rawX: x,
+      rawY: y,
+      plateShown: shown,
+      t0: t,
+      until: t + TT.FOG_MS,
+      cost: cost,
+      pts: -cost
+    });
+    var wdir = (st.wrong % 2 === 1) ? 1 : -1;
+    var jolt = WRONG_JOLT + (st.banked ? BANK_EXTRA : 0);
+    st.plate += wdir * jolt;
+    st.plateTarget = st.plate;
+    rebuildLine(st);
+    return {
+      result: 'wrong',
+      pts: -cost,
+      cost: cost,
+      diff: null,
+      side: isRight ? 'R' : 'L',
+      x: localX,
+      y: localY
+    };
   }
+  TT.clickAt = clickAt;
 
-  // --- hunt modes ---------------------------------------------------------
-  // The mode can only change before the first click of a scene (no finds
-  // and no wrong clicks yet), so nobody can dodge a running countdown
-  // mid-hunt or arm one after banking a head start.
-  TT.canToggleTimer = function (st) {
-    return !!st && !st.cleared && !st.timedOut &&
-      st.foundOrder.length === 0 && st.wrong === 0 && !st.lensSpent && !st.banked;
-  };
+  function settlePlate(st) {
+    if (!st) return 0;
+    st.plateShown = st.plate;
+    st.plateTarget = st.plate;
+    return st.plateShown;
+  }
+  TT.settlePlate = settlePlate;
 
-  TT.toggleHardTimer = function (st) {
-    if (!TT.canToggleTimer(st)) return false;
+  function useLens(st) {
+    if (!st || st.cleared || st.timedOut || st.lensSpent || st.banked) return null;
+    var diffs = (st.scene && st.scene.diffs) || [];
+    var diff = null;
+    var i;
+    for (i = 0; i < diffs.length; i++) {
+      if (!st.found[diffs[i].id]) { diff = diffs[i]; break; }
+    }
+    if (!diff) return null;
+    st.lensSpent = true;
+    st.lensUsed = true;
+    st.lensFinds += 1;
+    st.firstClickDone = true;
+    st.clicked = true;
+    st.found[diff.id] = true;
+    st.foundOrder.push(diff.id);
+    rebuildLine(st);
+    if (st.manualFinds + st.lensFinds >= perScene()) st.cleared = true;
+    return { result: 'find', pts: LENS_POINTS, diff: diff, viaLens: true, lens: true, streakBonus: 0 };
+  }
+  TT.useLens = useLens;
+
+  function bankLens(st) {
+    if (!st || st.cleared || st.timedOut || st.lensSpent || st.banked) return false;
+    st.banked = true;
+    st.sealed = true;
+    st.lensBanked = true;
+    return true;
+  }
+  TT.bankLens = bankLens;
+
+  function toggleHardTimer(st) {
+    if (!st || st.cleared || st.timedOut) return false;
+    if (st.firstClickDone || st.manualFinds > 0 || st.lensFinds > 0 || st.wrong > 0 || st.lensSpent || st.banked) return false;
     st.hardTimer = !st.hardTimer;
     st.timerMsLeft = TT.TIMER_MS;
     return true;
-  };
+  }
+  TT.toggleHardTimer = toggleHardTimer;
 
-  // Advance the HARD TIMER countdown. In PAR mode (default) this is a
-  // no-op: the elapsed clock is display-only and never ends a scene.
-  // Returns true exactly once, on the tick that expires the scene.
-  TT.tickTimer = function (st, dtMs) {
+  function tickTimer(st, dtMs) {
     if (!st || !st.hardTimer || st.cleared || st.timedOut) return false;
-    st.timerMsLeft -= Math.max(0, dtMs || 0);
+    var dt = num(dtMs, 0);
+    if (dt < 0) dt = 0;
+    var left = (typeof st.timerMsLeft === 'number') ? st.timerMsLeft : TT.TIMER_MS;
+    st.timerMsLeft = Math.max(0, left - dt);
     if (st.timerMsLeft > 0) return false;
-    st.timerMsLeft = 0;
     st.timedOut = true;
     st.cleared = true;
-    st.stars = TT.starsFor(st.score);
-    st.lensBanked = false;
     st.missed = [];
-    for (var i = 0; i < st.scene.diffs.length; i++) {
-      var d = st.scene.diffs[i];
-      if (!st.found[d.id]) st.missed.push(d.id);
+    var diffs = (st.scene && st.scene.diffs) || [];
+    var i;
+    for (i = 0; i < diffs.length; i++) {
+      if (!st.found[diffs[i].id]) st.missed.push(diffs[i].id);
     }
-    st.lastEvent = { type: 'timeout', pts: 0 };
+    rebuildLine(st);
     return true;
-  };
+  }
+  TT.tickTimer = tickTimer;
 
-  function applyFind(st, diff, viaLens) {
-    var pts = 0;
-    if (viaLens) {
-      st.line.base += TT.SCORE.LENS_FIND;
-      st.line.lensFinds++;
-      st.lensSpent = true;
-      st.lensAvailable = false;
-      pts = TT.SCORE.LENS_FIND;
-    } else {
-      var lastUnaided = TT.remain(st) === 1 && st.banked;
-      var bonus = Math.min(st.streak, TT.SCORE.STREAK_CAP) * TT.SCORE.STREAK_STEP;
-      st.line.base += TT.SCORE.FIND;
-      st.line.streakBonus += bonus;
-      st.line.manualFinds++;
-      pts = TT.SCORE.FIND + bonus;
-      if (lastUnaided) {
-        st.line.bankBonus += TT.SCORE.BANK_BONUS;
-        pts += TT.SCORE.BANK_BONUS;
-      }
-      st.streak++;
-      if (st.streak > st.bestStreak) st.bestStreak = st.streak;
-    }
-    st.found[diff.id] = true;
-    st.foundOrder.push(diff.id);
-    st.finds++;
-    st.score += pts;
-    nudgePlate(st);
-    finishIfClear(st);
-    st.lastEvent = { type: viaLens ? 'lens' : 'find', diffId: diff.id, pts: pts };
-    return pts;
+  function defaultCampaign() {
+    return { scenes: {}, version: 1 };
+  }
+  TT.defaultCampaign = defaultCampaign;
+
+  function recordFromState(st) {
+    return {
+      stars: (typeof st.stars === 'number') ? st.stars : starsFor(st.score || 0),
+      score: st.score || 0,
+      finds: st.manualFinds + st.lensFinds,
+      wrong: st.wrong || 0,
+      bestStreak: st.bestStreak || 0,
+      lensBanked: !!st.lensBanked,
+      lensSpent: !!st.lensSpent,
+      timedOut: !!st.timedOut,
+      cleared: !!st.cleared
+    };
   }
 
-  // Click on a plate. side 'L'|'R'; x,y in scene coordinates where the
-  // right plate's coordinates still include the shown plate offset (the
-  // caller passes raw plate-local scene coords; we un-shift here).
-  TT.clickAt = function (st, side, x, y, nowMs) {
-    if (st.cleared) return { result: 'ignored' };
-    var sx = side === 'R' ? x - st.plateShown : x;
-    var diff = TT.diffAt(st.scene, side, sx, y);
-    if (diff && st.found[diff.id]) return { result: 'already', diff: diff };
-    if (diff) {
-      var pts = applyFind(st, diff, false);
-      return { result: 'find', diff: diff, pts: pts };
-    }
-    var cost = TT.wrongCost(st);
-    st.wrong++;
-    st.line.wrongCount++;
-    st.line.wrongCost += cost;
-    st.score -= cost;
-    st.streak = 0;
-    st.fogs.push({ side: side, x: sx, y: y, cost: cost, until: (nowMs || 0) + TT.FOG_MS });
-    joltPlate(st);
-    st.lastEvent = { type: 'wrong', pts: -cost };
-    return { result: 'wrong', pts: -cost };
-  };
+  function recordClear(campaign, st) {
+    if (!campaign || typeof campaign !== 'object' || !st) return null;
+    if (!campaign.scenes || typeof campaign.scenes !== 'object') campaign.scenes = {};
+    var id = st.sceneId;
+    if (id === undefined || id === null) id = (st.scene && st.scene.id !== undefined) ? st.scene.id : st.id;
+    if (id === undefined || id === null) return null;
+    var rec = recordFromState(st);
+    var prev = campaign.scenes[id];
+    if (prev && typeof prev.score === 'number' && prev.score >= rec.score) return prev;
+    campaign.scenes[id] = rec;
+    return rec;
+  }
+  TT.recordClear = recordClear;
 
-  // Spend the one lens: reveals the first unfound difference at half score.
-  TT.useLens = function (st) {
-    if (st.cleared || !st.lensAvailable || st.lensSpent || st.banked) return null;
-    for (var i = 0; i < st.scene.diffs.length; i++) {
-      var d = st.scene.diffs[i];
-      if (!st.found[d.id]) {
-        var pts = applyFind(st, d, true);
-        return { diff: d, pts: pts };
+  function campaignTotals(campaign) {
+    var t = {
+      cleared: 0,
+      totalScore: 0,
+      finds: 0,
+      wrong: 0,
+      stars: 0,
+      bestStreak: 0,
+      lensBanks: 0,
+      lensSpends: 0,
+      timeouts: 0
+    };
+    if (campaign && campaign.scenes && typeof campaign.scenes === 'object') {
+      var keys = Object.keys(campaign.scenes);
+      var i;
+      var rec;
+      for (i = 0; i < keys.length; i++) {
+        rec = campaign.scenes[keys[i]];
+        if (!rec || typeof rec !== 'object') continue;
+        t.cleared += 1;
+        t.totalScore += num(rec.score, 0);
+        t.finds += num(rec.finds, 0);
+        t.wrong += num(rec.wrong, 0);
+        t.stars += num(rec.stars, 0);
+        var bs = num(rec.bestStreak, 0);
+        if (bs > t.bestStreak) t.bestStreak = bs;
+        if (rec.lensBanked) t.lensBanks += 1;
+        if (rec.lensSpent) t.lensSpends += 1;
+        if (rec.timedOut) t.timeouts += 1;
       }
     }
-    return null;
-  };
-
-  // Seal the bank: locks the lens away unused. Finding the last
-  // difference unaided then triples its base (the +200 bank bonus), but
-  // wrong clicks cost double and the plate slides harder from now on.
-  // Clearing with the lens merely unspent (never sealed) pays no bonus.
-  TT.bankLens = function (st) {
-    if (st.cleared || st.lensSpent || st.banked) return false;
-    st.banked = true;
-    st.lensAvailable = false;
-    return true;
-  };
-
-  TT.lineCheck = function (st) {
-    return st.line.base + st.line.streakBonus + st.line.bankBonus -
-      (st.line.wrongCost || 0) === st.score;
-  };
-
-  // --- campaign -----------------------------------------------------------
-  TT.defaultCampaign = function () { return { scenes: {}, version: 1 }; };
-
-  TT.recordClear = function (camp, st) {
-    if (!st.cleared) return;
-    var prev = camp.scenes[st.sceneId];
-    var entry = {
-      stars: st.stars,
-      score: st.score,
-      finds: st.finds,
-      wrong: st.wrong,
-      bestStreak: st.bestStreak,
-      lensBanked: !!st.lensBanked,
-      lensSpent: st.line.lensFinds > 0,
-      timedOut: !!st.timedOut
-    };
-    if (!prev || entry.score > prev.score) camp.scenes[st.sceneId] = entry;
-  };
-
-  TT.campaignTotals = function (camp) {
-    var t = { cleared: 0, totalScore: 0, finds: 0, wrong: 0, bestStreak: 0, lensBanks: 0, lensSpends: 0, timeouts: 0, stars: 0 };
-    Object.keys(camp.scenes).forEach(function (k) {
-      var e = camp.scenes[k];
-      t.cleared++;
-      t.totalScore += e.score;
-      t.finds += e.finds;
-      t.wrong += e.wrong;
-      t.stars += e.stars;
-      if (e.bestStreak > t.bestStreak) t.bestStreak = e.bestStreak;
-      if (e.lensBanked) t.lensBanks++;
-      if (e.lensSpent) t.lensSpends++;
-      if (e.timedOut) t.timeouts++;
-    });
+    t.scenesCleared = t.cleared;
+    t.score = t.totalScore;
+    t.totalFinds = t.finds;
     return t;
-  };
+  }
+  TT.campaignTotals = campaignTotals;
 
-  TT.settlement = function (camp) {
-    var t = TT.campaignTotals(camp);
-    var shots = t.finds + t.wrong;
-    var acc = shots > 0 ? Math.round((t.finds / shots) * 100) : 0;
+  function settlement(campaign) {
+    var totals = campaignTotals(campaign);
+    var denom = totals.finds + totals.wrong;
+    var accuracy = denom > 0 ? Math.round(100 * totals.finds / denom) : 100;
     return {
-      totals: t,
-      accuracy: acc,
-      rows: [
-        ['Scenes cleared', t.cleared + ' / 24'],
-        ['Total score (best runs)', String(t.totalScore)],
-        ['Differences found', String(t.finds)],
-        ['Wrong clicks', String(t.wrong)],
-        ['Accuracy', acc + '%'],
-        ['Best streak', String(t.bestStreak)],
-        ['Lens banked unaided', String(t.lensBanks)],
-        ['Lens spent', String(t.lensSpends)],
-        ['Stars earned', t.stars + ' / 72']
-      ]
+      totals: totals,
+      accuracy: accuracy,
+      cleared: totals.cleared,
+      scenesCleared: totals.cleared,
+      totalScore: totals.totalScore,
+      finds: totals.finds,
+      wrong: totals.wrong,
+      stars: totals.stars,
+      bestStreak: totals.bestStreak,
+      lensBanks: totals.lensBanks,
+      lensSpends: totals.lensSpends,
+      timeouts: totals.timeouts
     };
-  };
+  }
+  TT.settlement = settlement;
 
-  var SAVE_KEY = 'twin-tide-v1';
-  TT.saveCampaign = function (camp, storage) {
-    try { storage.setItem(SAVE_KEY, JSON.stringify(camp)); return true; }
-    catch (e) { return false; }
-  };
-  TT.loadCampaign = function (storage) {
+  function storageOrDefault(storage) {
+    if (storage) return storage;
     try {
-      var raw = storage.getItem(SAVE_KEY);
-      if (!raw) return TT.defaultCampaign();
-      var parsed = JSON.parse(raw);
-      if (!parsed || typeof parsed !== 'object' || typeof parsed.scenes !== 'object' || !parsed.scenes) {
-        return TT.defaultCampaign();
-      }
-      var camp = TT.defaultCampaign();
-      Object.keys(parsed.scenes).forEach(function (k) {
-        var e = parsed.scenes[k];
-        var id = parseInt(k, 10);
-        if (id >= 1 && id <= 24 && e && typeof e.score === 'number' && typeof e.stars === 'number') {
-          camp.scenes[k] = {
-            stars: e.stars, score: e.score,
-            finds: e.finds || 0, wrong: e.wrong || 0,
-            bestStreak: e.bestStreak || 0,
-            lensBanked: !!e.lensBanked, lensSpent: !!e.lensSpent, timedOut: !!e.timedOut
-          };
-        }
-      });
-      return camp;
+      if (typeof localStorage !== 'undefined' && localStorage) return localStorage;
+    } catch (e) { /* fall through */ }
+    try {
+      if (root && root.localStorage) return root.localStorage;
+    } catch (e) { /* fall through */ }
+    return null;
+  }
+
+  function saveCampaign(campaign, storage) {
+    var s = storageOrDefault(storage);
+    if (!s || typeof s.setItem !== 'function') return false;
+    try {
+      s.setItem(SAVE_KEY, JSON.stringify(campaign || defaultCampaign()));
+      return true;
     } catch (e) {
-      return TT.defaultCampaign();
+      return false;
     }
-  };
-})(typeof window !== 'undefined' ? window : globalThis);
+  }
+  TT.saveCampaign = saveCampaign;
+
+  function normalizeRecord(rec) {
+    return {
+      stars: num(rec.stars, starsFor(rec.score || 0)),
+      score: num(rec.score, 0),
+      finds: num(rec.finds, 0),
+      wrong: num(rec.wrong, 0),
+      bestStreak: num(rec.bestStreak, 0),
+      lensBanked: !!rec.lensBanked,
+      lensSpent: !!rec.lensSpent,
+      timedOut: !!rec.timedOut,
+      cleared: !!rec.cleared
+    };
+  }
+
+  function loadCampaign(storage) {
+    var s = storageOrDefault(storage);
+    if (!s || typeof s.getItem !== 'function') return defaultCampaign();
+    var raw;
+    try {
+      raw = s.getItem(SAVE_KEY);
+    } catch (e) {
+      return defaultCampaign();
+    }
+    if (!raw || typeof raw !== 'string') return defaultCampaign();
+    var parsed;
+    try {
+      parsed = JSON.parse(raw);
+    } catch (e) {
+      return defaultCampaign();
+    }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return defaultCampaign();
+    if (!parsed.scenes || typeof parsed.scenes !== 'object' || Array.isArray(parsed.scenes)) return defaultCampaign();
+    var campaign = defaultCampaign();
+    var keys = Object.keys(parsed.scenes);
+    var i;
+    var id;
+    var rec;
+    for (i = 0; i < keys.length; i++) {
+      id = parseInt(keys[i], 10);
+      if (isNaN(id) || id < 1 || id > 24 || Math.floor(id) !== id) continue;
+      rec = parsed.scenes[keys[i]];
+      if (!rec || typeof rec !== 'object' || Array.isArray(rec)) continue;
+      campaign.scenes[id] = normalizeRecord(rec);
+    }
+    if (typeof parsed.version === 'number') campaign.version = parsed.version;
+    return campaign;
+  }
+  TT.loadCampaign = loadCampaign;
+})();

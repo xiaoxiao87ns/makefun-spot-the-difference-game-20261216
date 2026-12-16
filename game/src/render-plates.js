@@ -1,229 +1,488 @@
-// Playfield layout and plate rendering: the two near-identical pictures
-// side by side (each ~44% of frame width), numbered found markers, fog
-// patches, hover ring, and the tide-plate shift indicator. The right
-// plate's whole scene is translated by the shown plate offset, so every
-// difference physically moves with the plate.
-(function (g) {
+(function () {
   'use strict';
-  var TT = g.TT = g.TT || {};
+  var TT = (globalThis.TT = globalThis.TT || {});
 
-  TT.playLayout = function () {
-    var pw = 560, ph = 430, y = 106;
+  // ---- layout -------------------------------------------------------------
+  // Canvas is 1280x720 internal. Two plates side by side, each ~44% of the
+  // frame width, below the top HUD bar and above the arithmetic line,
+  // the button row and the footer (those live in render-hud.js).
+  var SCENE_W = 1000;
+  var SCENE_H = 760;
+  var PLATE_W = 563; // ~44% of 1280
+  var LEFT_X = 24;
+  var RIGHT_X = 693;
+  var FRAME_Y = 100;
+  var FRAME_H = 420;
+  var STRIP_H = 24;
+  var RAIL_H = 16;
+  var VIEW_Y = FRAME_Y + STRIP_H + RAIL_H; // 140
+  var VIEW_H = FRAME_Y + FRAME_H - VIEW_Y; // 380
+
+  TT.PLATE_LAYOUT = {
+    sceneW: SCENE_W,
+    sceneH: SCENE_H,
+    left: { x: LEFT_X, y: FRAME_Y, w: PLATE_W, h: FRAME_H },
+    right: { x: RIGHT_X, y: FRAME_Y, w: PLATE_W, h: FRAME_H },
+    viewY: VIEW_Y,
+    viewH: VIEW_H
+  };
+
+  function plateView(side) {
+    var x = side === 'R' ? RIGHT_X : LEFT_X;
+    return { x: x, y: VIEW_Y, w: PLATE_W, h: VIEW_H };
+  }
+
+  // scene coords -> canvas coords for a plate (right plate includes offset)
+  function sceneToCanvas(side, sx, sy, plateShown) {
+    var v = plateView(side);
+    var off = side === 'R' ? (plateShown || 0) : 0;
     return {
-      scale: pw / TT.SCENE_W,
-      left: { x: 64, y: y, w: pw, h: ph },
-      right: { x: 656, y: y, w: pw, h: ph },
-      topBar: { x: 0, y: 0, w: 1280, h: 96 },
-      arith: { x: 16, y: 544, w: 1248, h: 52 },
-      choices: { x: 16, y: 602, w: 1248, h: 64 },
-      footer: { x: 0, y: 672, w: 1280, h: 48 },
-      lensBtn: { x: 330, y: 608, w: 300, h: 54 },
-      bankBtn: { x: 650, y: 608, w: 300, h: 54 },
-      timerBtn: { x: 962, y: 608, w: 116, h: 54 },
-      pauseBtn: { x: 1090, y: 608, w: 150, h: 54 }
+      x: v.x + ((sx + off) / SCENE_W) * v.w,
+      y: v.y + (sy / SCENE_H) * v.h
     };
-  };
-
-  TT.plateToScene = function (lay, side, px, py) {
-    var r = side === 'R' ? lay.right : lay.left;
-    if (px < r.x || px > r.x + r.w || py < r.y || py > r.y + r.h) return null;
-    return { x: (px - r.x) / lay.scale, y: (py - r.y) / lay.scale };
-  };
-
-  function drawMarker(ctx, cx, cy, num, viaLens, pulse) {
-    var r = 21 + (pulse ? pulse * 10 : 0);
-    ctx.save();
-    ctx.beginPath(); ctx.arc(cx, cy, r, 0, Math.PI * 2);
-    ctx.fillStyle = viaLens ? 'rgba(53,211,232,0.92)' : 'rgba(255,176,46,0.94)';
-    ctx.fill();
-    ctx.lineWidth = 4; ctx.strokeStyle = '#1c1408'; ctx.stroke();
-    ctx.beginPath(); ctx.arc(cx, cy, r + 5, 0, Math.PI * 2);
-    ctx.lineWidth = 2; ctx.strokeStyle = viaLens ? '#35d3e8' : '#ffb02e'; ctx.stroke();
-    ctx.fillStyle = '#1c1408';
-    ctx.font = 'bold 21px Verdana, sans-serif';
-    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-    ctx.fillText(String(num), cx, cy + 1);
-    ctx.restore();
   }
+  TT.sceneToCanvas = sceneToCanvas;
+  TT.plateView = plateView;
 
-  // Missed marker (HARD TIMER expiry): a dark disc with a red X where a
-  // flaw hid unfound, so the timeout reveal reads at thumbnail size.
-  function drawMissedMarker(ctx, cx, cy) {
-    ctx.save();
-    ctx.beginPath(); ctx.arc(cx, cy, 20, 0, Math.PI * 2);
-    ctx.fillStyle = 'rgba(28,20,8,0.88)';
-    ctx.fill();
-    ctx.lineWidth = 4; ctx.strokeStyle = '#ff5d47'; ctx.stroke();
+  // ---- small helpers --------------------------------------------------------
+  function rr(ctx, x, y, w, h, r) {
     ctx.beginPath();
-    ctx.moveTo(cx - 9, cy - 9); ctx.lineTo(cx + 9, cy + 9);
-    ctx.moveTo(cx + 9, cy - 9); ctx.lineTo(cx - 9, cy + 9);
-    ctx.lineWidth = 5; ctx.strokeStyle = '#ff5d47'; ctx.stroke();
-    ctx.restore();
+    ctx.moveTo(x + r, y);
+    ctx.lineTo(x + w - r, y);
+    ctx.arcTo(x + w, y, x + w, y + r, r);
+    ctx.lineTo(x + w, y + h - r);
+    ctx.arcTo(x + w, y + h, x + w - r, y + h, r);
+    ctx.lineTo(x + r, y + h);
+    ctx.arcTo(x, y + h, x, y + h - r, r);
+    ctx.lineTo(x, y + r);
+    ctx.arcTo(x, y, x + r, y, r);
+    ctx.closePath();
   }
 
-  function drawPlateScene(ctx, lay, rect, scene, side, plateShown, shake) {
+  function text(ctx, str, x, y, font, color, align) {
+    ctx.font = font;
+    ctx.fillStyle = color;
+    ctx.textAlign = align || 'left';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(str, x, y);
+  }
+
+  function sign(n) {
+    n = Math.round(n || 0);
+    return (n >= 0 ? '+' : '') + n;
+  }
+
+  // ---- plate painting -------------------------------------------------------
+  function paintPlate(ctx, st, side) {
+    var scene = st && st.scene;
+    if (!scene) return;
+    var v = plateView(side);
+    var off = side === 'R' ? (st.plateShown || 0) : 0;
+
     ctx.save();
-    ctx.beginPath(); ctx.rect(rect.x, rect.y, rect.w, rect.h); ctx.clip();
-    ctx.translate(rect.x, rect.y);
-    ctx.scale(lay.scale, lay.scale);
-    if (side === 'R') ctx.translate(plateShown + (shake || 0), 0);
-    TT.drawBackground(ctx, scene.zone, scene.meta.zoneIdx, scene.meta.variantIdx);
-    var objs = side === 'R' ? scene.right : scene.left;
-    for (var i = 0; i < objs.length; i++) TT.drawObject(ctx, objs[i]);
+    ctx.beginPath();
+    ctx.rect(v.x, v.y, v.w, v.h);
+    ctx.clip();
+    ctx.translate(v.x, v.y);
+    ctx.scale(v.w / SCENE_W, v.h / SCENE_H);
+    if (off) ctx.translate(off, 0);
+
+    if (typeof TT.paintBackground === 'function') {
+      try { TT.paintBackground(ctx, scene, SCENE_W, SCENE_H); } catch (e) { /* art module optional in headless */ }
+    } else {
+      ctx.fillStyle = '#274b5e';
+      ctx.fillRect(-80, 0, SCENE_W + 160, SCENE_H);
+    }
+
+    var objs = side === 'R' ? (scene.right || []) : (scene.left || []);
+    if (typeof TT.paintObject === 'function') {
+      for (var i = 0; i < objs.length; i++) {
+        var o = objs[i];
+        if (!o) continue;
+        var sc = o.scale != null ? o.scale : (o.s != null ? o.s : 1);
+        var seed = o.seed != null ? o.seed : (o.id != null ? o.id : i);
+        // Colour: diffgen recolors by setting object color/tint on the
+        // right plate (applyMutations), and scenes.js objects carry their
+        // base colour there too. Pass it through as variant {color} so
+        // render-art's variantColor() uses it. NOTE: variantColor checks
+        // idx/index/colorIdx BEFORE color, so the object must NOT carry
+        // an idx alongside color or the palette index would win and the
+        // recolor would stay invisible. Applied on both plates alike so
+        // unmutated objects still match exactly between plates.
+        var col = (typeof o.color === 'string' && o.color) ? o.color
+          : (typeof o.tint === 'string' && o.tint) ? o.tint : null;
+        var variant;
+        if (col) {
+          variant = { color: col };
+          if (o.variant && typeof o.variant === 'object' &&
+              (o.variant.night || o.variant.isNight || o.variant.dark)) {
+            variant.night = true;
+          }
+        } else if (o.variant != null) {
+          variant = o.variant;
+        } else if (o.v != null) {
+          variant = o.v;
+        } else if (typeof o.colorIdx === 'number') {
+          variant = { colorIdx: o.colorIdx };
+        } else {
+          variant = 0;
+        }
+        // Rotation (degrees, scenes.js/diffgen rot+rotation) and
+        // horizontal flip (flip/mirrored): diffgen sets these on the
+        // right plate for rotated/flipped flaws, so they must be
+        // honoured here or those flaws are invisible. Applied uniformly
+        // on both plates around the object centre; left-plate baseline
+        // values (small rot, occasional flip) then match the right
+        // plate exactly for unmutated objects.
+        var rotDeg = (typeof o.rot === 'number' && isFinite(o.rot)) ? o.rot
+          : (typeof o.rotation === 'number' && isFinite(o.rotation)) ? o.rotation : 0;
+        var flipped = !!(o.flip || o.mirrored);
+        var needXform = flipped || rotDeg !== 0;
+        if (needXform) {
+          ctx.save();
+          ctx.translate(o.x, o.y);
+          if (flipped) ctx.scale(-1, 1);
+          if (rotDeg) ctx.rotate(rotDeg * Math.PI / 180);
+          ctx.translate(-o.x, -o.y);
+        }
+        try { TT.paintObject(ctx, o.type, o.x, o.y, sc, seed, variant); } catch (e) { /* skip bad object */ }
+        if (needXform) ctx.restore();
+      }
+    }
+    ctx.restore();
+
+    // inner border over the scene viewport
+    ctx.save();
+    ctx.strokeStyle = side === 'R' ? 'rgba(255,176,66,0.55)' : 'rgba(64,224,255,0.55)';
+    ctx.lineWidth = 2;
+    ctx.strokeRect(v.x + 1, v.y + 1, v.w - 2, v.h - 2);
     ctx.restore();
   }
 
-  TT.drawPlates = function (ctx, app) {
-    var lay = TT.playLayout();
-    var st = app.state;
-    if (!st) return;
-    var scene = st.scene;
+  // ---- frame strips + rail --------------------------------------------------
+  function drawFrame(ctx, st, side) {
+    var x = side === 'R' ? RIGHT_X : LEFT_X;
+    var isR = side === 'R';
+    var accent = isR ? '#ffb042' : '#40e0ff';
+    var accentDim = isR ? '#8a5a1e' : '#1d6d80';
 
-    ctx.fillStyle = '#171008';
-    ctx.fillRect(0, 0, 1280, 720);
+    // outer frame (fills the ENTIRE frame rect incl. viewport — drawPlates
+    // therefore calls drawFrame BEFORE paintPlate, never after)
+    ctx.save();
+    rr(ctx, x - 3, FRAME_Y - 3, PLATE_W + 6, FRAME_H + 6, 8);
+    ctx.fillStyle = '#10151d';
+    ctx.fill();
+    ctx.strokeStyle = accentDim;
+    ctx.lineWidth = 2;
+    ctx.stroke();
 
-    // wrong-click shake: 320ms, 3 damped oscillations on the tide plate
-    var shake = 0;
-    if (app.wrongAt && app.time - app.wrongAt < 320) {
-      var sa = (app.time - app.wrongAt) / 320;
-      shake = Math.sin(sa * Math.PI * 3) * (1 - sa) * 9;
+    // top strip with plate label
+    ctx.fillStyle = isR ? '#3a2410' : '#0c2b36';
+    ctx.fillRect(x, FRAME_Y, PLATE_W, STRIP_H);
+    ctx.fillStyle = accent;
+    ctx.fillRect(x, FRAME_Y + STRIP_H - 3, PLATE_W, 3);
+    var label = isR ? 'B · SUSPECT PRINT' : 'A · ORIGINAL PRINT';
+    text(ctx, label, x + 12, FRAME_Y + STRIP_H / 2, '700 13px system-ui, sans-serif', accent, 'left');
+    if (isR) {
+      var off = st ? (st.plateShown || 0) : 0;
+      text(ctx, 'PLATE ' + sign(off), x + PLATE_W - 12, FRAME_Y + STRIP_H / 2,
+        '800 14px ui-monospace, monospace', '#ffd9a0', 'right');
     }
-    drawPlateScene(ctx, lay, lay.left, scene, 'L', 0);
-    drawPlateScene(ctx, lay, lay.right, scene, 'R', st.plateShown, shake);
+    ctx.restore();
 
-    // frames + labels
-    [lay.left, lay.right].forEach(function (r, i) {
-      ctx.lineWidth = 5; ctx.strokeStyle = i === 0 ? '#35d3e8' : '#ffb02e';
-      ctx.strokeRect(r.x, r.y, r.w, r.h);
-    });
-    ctx.font = 'bold 17px Verdana, sans-serif'; ctx.textBaseline = 'middle';
-    // plate header strips inside each frame: label left, and on the right
-    // plate the sliding block on its rail showing the live plate offset
-    function plateStrip(rect, label, color, isRight) {
-      ctx.fillStyle = 'rgba(18,12,6,0.90)';
-      ctx.fillRect(rect.x + 3, rect.y + 3, rect.w - 6, 32);
-      ctx.fillStyle = color;
-      ctx.textAlign = 'left';
-      ctx.fillText(label, rect.x + 14, rect.y + 20);
-      if (isRight) {
-        var trackX = rect.x + rect.w - 230, trackW = 210, trackY = rect.y + 19;
-        ctx.strokeStyle = 'rgba(255,176,46,0.8)'; ctx.lineWidth = 3;
-        ctx.beginPath(); ctx.moveTo(trackX, trackY); ctx.lineTo(trackX + trackW, trackY); ctx.stroke();
-        var bx = trackX + trackW / 2 + (st.plateShown / TT.PLATE_MAX) * (trackW / 2 - 14);
-        ctx.fillStyle = '#ffb02e';
-        ctx.fillRect(bx - 13, trackY - 8, 26, 16);
-        ctx.fillStyle = '#1c1408';
-        ctx.font = 'bold 11px Verdana, sans-serif'; ctx.textAlign = 'center';
-        ctx.fillText(Math.round(st.plateShown) >= 0 ? '>' : '<', bx, trackY + 1);
-        ctx.textAlign = 'left';
-        ctx.font = 'bold 17px Verdana, sans-serif';
-        ctx.fillStyle = '#ffb02e';
-        ctx.fillText('B · TIDE PLATE ' + (st.plateShown >= 0 ? '+' : '') + Math.round(st.plateShown), rect.x + 14, rect.y + 20);
-      }
-    }
-    plateStrip(lay.left, 'A · PRINT', '#35d3e8', false);
-    plateStrip(lay.right, 'B · TIDE PLATE', '#ffb02e', true);
-
-    // found markers, numbered in find order
-    st.foundOrder.forEach(function (id, idx) {
-      var d = null;
-      for (var i = 0; i < scene.diffs.length; i++) if (scene.diffs[i].id === id) d = scene.diffs[i];
-      if (!d) return;
-      var viaLens = app.lensMarkerId === id;
-      var pulse = 0;
-      if (app.lensPulseUntil && app.time < app.lensPulseUntil && viaLens) {
-        pulse = (app.lensPulseUntil - app.time) / 700;
-      }
-      // find pop: newest marker swells and settles over the 450ms flash
-      if (idx === st.foundOrder.length - 1 && app.flash && app.time < app.flash.until) {
-        var ageMs = 450 - (app.flash.until - app.time);
-        var pop = Math.sin(Math.min(1, Math.max(0, ageMs / 450)) * Math.PI) * 1.3;
-        if (pop > pulse) pulse = pop;
-      }
-      drawMarker(ctx,
-        lay.left.x + d.lx * lay.scale, lay.left.y + d.ly * lay.scale,
-        idx + 1, viaLens, pulse);
-      drawMarker(ctx,
-        lay.right.x + (d.rx + st.plateShown) * lay.scale, lay.right.y + d.ry * lay.scale,
-        idx + 1, viaLens, pulse);
-    });
-
-    // HARD TIMER expiry reveal: every unfound flaw gets a missed X on
-    // both plates before the reward card takes over.
-    if (st.timedOut && st.missed && st.missed.length) {
-      st.missed.forEach(function (id) {
-        var d = null;
-        for (var i = 0; i < scene.diffs.length; i++) if (scene.diffs[i].id === id) d = scene.diffs[i];
-        if (!d) return;
-        drawMissedMarker(ctx, lay.left.x + d.lx * lay.scale, lay.left.y + d.ly * lay.scale);
-        drawMissedMarker(ctx, lay.right.x + (d.rx + st.plateShown) * lay.scale, lay.right.y + d.ry * lay.scale);
-      });
-    }
-
-    // fog patches from wrong clicks (visual cover for a few seconds)
-    st.fogs.forEach(function (f) {
-      if (f.until <= app.time) return;
-      var remainMs = f.until - app.time;
-      var alpha = Math.min(0.88, remainMs / TT.FOG_MS + 0.35);
-      var rect = f.side === 'R' ? lay.right : lay.left;
-      var cx = rect.x + (f.x + (f.side === 'R' ? st.plateShown : 0)) * lay.scale;
-      var cy = rect.y + f.y * lay.scale;
+    // rail with slider (right plate only): shows the live slide offset
+    if (isR) {
+      var ry = FRAME_Y + STRIP_H + 3;
+      var rx = x + 12;
+      var rw = PLATE_W - 24;
+      var off2 = st ? (st.plateShown || 0) : 0;
+      var min = -30, max = 50;
+      var frac = (Math.max(min, Math.min(max, off2)) - min) / (max - min);
       ctx.save();
-      ctx.globalAlpha = alpha;
-      ctx.fillStyle = '#9aa5ad';
-      var blobs = [[0, 0, 46], [-40, 12, 32], [42, 10, 34], [-18, -22, 30], [24, -18, 28]];
-      blobs.forEach(function (b) {
-        ctx.beginPath(); ctx.arc(cx + b[0], cy + b[1], b[2], 0, Math.PI * 2); ctx.fill();
-      });
-      ctx.globalAlpha = 1;
-      ctx.fillStyle = '#39424a';
-      ctx.font = 'bold 15px Verdana, sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-      ctx.fillText('FOG -' + (f.cost || 40), cx, cy);
+      ctx.fillStyle = '#0b0f16';
+      rr(ctx, rx, ry, rw, 10, 5);
+      ctx.fill();
+      ctx.strokeStyle = '#8a5a1e';
+      ctx.lineWidth = 1;
+      ctx.stroke();
+      // centre notch = zero offset
+      var zeroX = rx + ((0 - min) / (max - min)) * rw;
+      ctx.strokeStyle = 'rgba(255,255,255,0.35)';
+      ctx.beginPath();
+      ctx.moveTo(zeroX, ry + 1);
+      ctx.lineTo(zeroX, ry + 9);
+      ctx.stroke();
+      // slider thumb
+      var thumbX = rx + frac * rw;
+      ctx.fillStyle = '#ffb042';
+      rr(ctx, thumbX - 7, ry - 2, 14, 14, 4);
+      ctx.fill();
+      ctx.fillStyle = '#3a2410';
+      ctx.fillRect(thumbX - 1, ry + 1, 2, 8);
       ctx.restore();
+    } else {
+      // left plate gets a quiet empty rail band so both viewports align
+      ctx.save();
+      ctx.fillStyle = 'rgba(255,255,255,0.05)';
+      ctx.fillRect(x + 12, FRAME_Y + STRIP_H + 6, PLATE_W - 24, 4);
+      ctx.restore();
+    }
+  }
+
+  // ---- markers --------------------------------------------------------------
+  function findOrder(st) {
+    var scene = st && st.scene;
+    if (!scene || !scene.diffs) return [];
+    var found = st.found || {};
+    var ids = [];
+    if (Array.isArray(st.findOrder) && st.findOrder.length) {
+      ids = st.findOrder.slice();
+    } else {
+      ids = scene.diffs.filter(function (d) { return found[d.id]; }).map(function (d) { return d.id; });
+      ids.sort(function (a, b) {
+        var fa = found[a], fb = found[b];
+        var oa = fa && typeof fa === 'object' ? (fa.order != null ? fa.order : fa.seq != null ? fa.seq : 0) : 0;
+        var ob = fb && typeof fb === 'object' ? (fb.order != null ? fb.order : fb.seq != null ? fb.seq : 0) : 0;
+        return oa - ob;
+      });
+    }
+    return ids;
+  }
+
+  function drawGoldRing(ctx, cx, cy, r, num) {
+    ctx.save();
+    ctx.beginPath();
+    ctx.arc(cx, cy, r, 0, Math.PI * 2);
+    ctx.fillStyle = 'rgba(255,205,64,0.16)';
+    ctx.fill();
+    ctx.strokeStyle = '#ffcd40';
+    ctx.lineWidth = 4;
+    ctx.shadowColor = 'rgba(255,180,0,0.8)';
+    ctx.shadowBlur = 10;
+    ctx.stroke();
+    ctx.shadowBlur = 0;
+    // number badge at top of the ring
+    ctx.beginPath();
+    ctx.arc(cx, cy - r, 13, 0, Math.PI * 2);
+    ctx.fillStyle = '#ffcd40';
+    ctx.fill();
+    ctx.strokeStyle = '#5a3d00';
+    ctx.lineWidth = 2;
+    ctx.stroke();
+    text(ctx, String(num), cx, cy - r + 1, '800 15px system-ui, sans-serif', '#3a2700', 'center');
+    ctx.restore();
+  }
+
+  function drawMissX(ctx, cx, cy, r) {
+    ctx.save();
+    var s = r * 0.55;
+    ctx.strokeStyle = '#ff3b30';
+    ctx.lineWidth = 6;
+    ctx.lineCap = 'round';
+    ctx.shadowColor = 'rgba(255,40,30,0.7)';
+    ctx.shadowBlur = 8;
+    ctx.beginPath();
+    ctx.moveTo(cx - s, cy - s);
+    ctx.lineTo(cx + s, cy + s);
+    ctx.moveTo(cx + s, cy - s);
+    ctx.lineTo(cx - s, cy + s);
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  function drawMarkers(ctx, st) {
+    var scene = st && st.scene;
+    if (!scene || !scene.diffs) return;
+    var byId = {};
+    scene.diffs.forEach(function (d) { byId[d.id] = d; });
+    var order = findOrder(st);
+    var plateShown = st.plateShown || 0;
+
+    // found: numbered gold rings on BOTH plates
+    order.forEach(function (id, idx) {
+      var d = byId[id];
+      if (!d) return;
+      var r = (d.r || 60) * 0.5 + 10;
+      var lp = sceneToCanvas('L', d.lx, d.ly, plateShown);
+      var rp = sceneToCanvas('R', d.rx, d.ry, plateShown);
+      drawGoldRing(ctx, lp.x, lp.y, r, idx + 1);
+      drawGoldRing(ctx, rp.x, rp.y, r, idx + 1);
     });
 
-    // hover ring (hover coords are plate-local, exactly where the pointer is)
-    if (app.hover) {
-      var hr = app.hover.side === 'R' ? lay.right : lay.left;
-      var hx = hr.x + app.hover.x * lay.scale;
-      var hy = hr.y + app.hover.y * lay.scale;
-      ctx.strokeStyle = 'rgba(255,255,255,0.85)'; ctx.lineWidth = 3;
-      ctx.beginPath(); ctx.arc(hx, hy, 24, 0, Math.PI * 2); ctx.stroke();
-      ctx.beginPath(); ctx.arc(hx, hy, 3, 0, Math.PI * 2);
-      ctx.fillStyle = '#fff'; ctx.fill();
-    }
+    // missed (timeout): red X on both plates
+    var missed = Array.isArray(st.missed) ? st.missed : [];
+    missed.forEach(function (id) {
+      var d = byId[id];
+      if (!d) return;
+      var r = (d.r || 60) * 0.5 + 10;
+      var lp = sceneToCanvas('L', d.lx, d.ly, plateShown);
+      var rp = sceneToCanvas('R', d.rx, d.ry, plateShown);
+      drawMissX(ctx, lp.x, lp.y, r);
+      drawMissX(ctx, rp.x, rp.y, r);
+    });
+  }
 
-    // find bursts: short-lived particle spray at the click point
-    (app.bursts || []).forEach(function (b) {
-      var age = (app.time - b.t0) / 480;
-      if (age < 0 || age > 1) return;
-      var rect = b.side === 'R' ? lay.right : lay.left;
-      var cx = rect.x + b.x * lay.scale;
-      var cy = rect.y + b.y * lay.scale;
+  // ---- fog patches ------------------------------------------------------------
+  function drawFogs(ctx, st, now) {
+    var fogs = (st && st.fogs) || [];
+    for (var i = 0; i < fogs.length; i++) {
+      var f = fogs[i];
+      if (!f) continue;
+      if (f.until != null && now != null && now > f.until) continue;
+      var side = f.side === 'R' ? 'R' : 'L';
+      var fx = f.x != null ? f.x : 300 + (i * 173) % 400;
+      var fy = f.y != null ? f.y : 300 + (i * 131) % 300;
+      var fr = f.r != null ? f.r : 150;
+      var p = sceneToCanvas(side, fx, fy, st.plateShown || 0);
+      var remain = f.until != null && now != null ? Math.max(0, f.until - now) : 1;
+      var alpha = Math.min(0.5, 0.18 + remain / 6000);
       ctx.save();
-      ctx.globalAlpha = 1 - age;
-      ctx.fillStyle = b.color;
-      for (var i = 0; i < 10; i++) {
-        var a = (i / 10) * Math.PI * 2 + 0.35;
-        var rr = 8 + age * 34;
+      // a few overlapping translucent blobs make a fog patch, not a disc
+      var blobs = [[0, 0, 1], [-fr * 0.35, fr * 0.12, 0.7], [fr * 0.38, -fr * 0.1, 0.75], [fr * 0.1, fr * 0.3, 0.6]];
+      for (var b = 0; b < blobs.length; b++) {
+        var bx = p.x + blobs[b][0] * 0.5;
+        var by = p.y + blobs[b][1] * 0.5;
+        var br = fr * 0.5 * blobs[b][2];
+        var g = ctx.createRadialGradient(bx, by, 0, bx, by, br);
+        g.addColorStop(0, 'rgba(190,200,215,' + alpha + ')');
+        g.addColorStop(1, 'rgba(190,200,215,0)');
+        ctx.fillStyle = g;
         ctx.beginPath();
-        ctx.arc(cx + Math.cos(a) * rr, cy + Math.sin(a) * rr, 3.2 - age * 1.6, 0, Math.PI * 2);
+        ctx.arc(bx, by, br, 0, Math.PI * 2);
         ctx.fill();
       }
       ctx.restore();
-    });
-
-    // last-found flash ring
-    if (app.flash && app.time < app.flash.until) {
-      var fd = app.flash.diff;
-      var t = 1 - (app.flash.until - app.time) / 450;
-      ctx.strokeStyle = 'rgba(255,255,255,' + (1 - t).toFixed(2) + ')';
-      ctx.lineWidth = 5;
-      [lay.left, lay.right].forEach(function (r, i) {
-        var cx = r.x + ((i === 1 ? fd.rx + st.plateShown : fd.lx)) * lay.scale;
-        var cy = r.y + (i === 1 ? fd.ry : fd.ly) * lay.scale;
-        ctx.beginPath(); ctx.arc(cx, cy, 24 + t * 26, 0, Math.PI * 2); ctx.stroke();
-      });
     }
+  }
+
+  // ---- burst particles ---------------------------------------------------------
+  function drawBursts(ctx, app, now) {
+    var bursts = (app && app.bursts) || [];
+    for (var i = 0; i < bursts.length; i++) {
+      var b = bursts[i];
+      if (!b) continue;
+      var t0 = b.t0 != null ? b.t0 : b.t != null ? b.t : 0;
+      var age = now != null ? (now - t0) / 450 : 0;
+      if (age < 0 || age > 1) continue;
+      ctx.save();
+      for (var k = 0; k < 14; k++) {
+        var ang = (k / 14) * Math.PI * 2 + (b.seed || 0);
+        var dist = (18 + (k % 5) * 14) * age + 10;
+        var px = b.x + Math.cos(ang) * dist;
+        var py = b.y + Math.sin(ang) * dist;
+        var a = 1 - age;
+        ctx.fillStyle = 'rgba(255,205,64,' + (a * 0.95).toFixed(3) + ')';
+        ctx.beginPath();
+        ctx.arc(px, py, 4.5 * (1 - age * 0.6), 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.beginPath();
+      ctx.arc(b.x, b.y, 8 + 34 * age, 0, Math.PI * 2);
+      ctx.strokeStyle = 'rgba(255,220,120,' + ((1 - age) * 0.9).toFixed(3) + ')';
+      ctx.lineWidth = 3;
+      ctx.stroke();
+      ctx.restore();
+    }
+  }
+
+  // ---- UV loupe ------------------------------------------------------------------
+  // Physical loupe: violet ring, glass highlight, handle. Drawn at pointer
+  // hover during play and at app.loupePose when staged.
+  function drawLoupe(ctx, x, y) {
+    var R = 46;
+    ctx.save();
+    ctx.translate(x, y);
+    // handle (down-right)
+    ctx.save();
+    ctx.rotate(Math.PI / 4);
+    ctx.fillStyle = '#4a2a72';
+    rr(ctx, -7, R - 6, 14, 58, 7);
+    ctx.fill();
+    ctx.fillStyle = '#6d3fb0';
+    rr(ctx, -7, R - 6, 14, 16, 7);
+    ctx.fill();
+    ctx.restore();
+    // glass
+    ctx.beginPath();
+    ctx.arc(0, 0, R, 0, Math.PI * 2);
+    ctx.fillStyle = 'rgba(190,160,255,0.16)';
+    ctx.fill();
+    // glass highlight crescent
+    ctx.beginPath();
+    ctx.ellipse(-R * 0.34, -R * 0.4, R * 0.42, R * 0.2, -0.6, 0, Math.PI * 2);
+    ctx.fillStyle = 'rgba(255,255,255,0.35)';
+    ctx.fill();
+    ctx.beginPath();
+    ctx.ellipse(-R * 0.18, -R * 0.52, R * 0.2, R * 0.09, -0.6, 0, Math.PI * 2);
+    ctx.fillStyle = 'rgba(255,255,255,0.5)';
+    ctx.fill();
+    // violet ring
+    ctx.beginPath();
+    ctx.arc(0, 0, R, 0, Math.PI * 2);
+    ctx.strokeStyle = '#9b5cff';
+    ctx.lineWidth = 7;
+    ctx.shadowColor = 'rgba(155,92,255,0.65)';
+    ctx.shadowBlur = 12;
+    ctx.stroke();
+    ctx.shadowBlur = 0;
+    ctx.beginPath();
+    ctx.arc(0, 0, R - 6, 0, Math.PI * 2);
+    ctx.strokeStyle = 'rgba(255,255,255,0.55)';
+    ctx.lineWidth = 1.5;
+    ctx.stroke();
+    ctx.restore();
+  }
+  TT.drawLoupe = drawLoupe;
+
+  // small loupe glyph for buttons (render-hud reuses this)
+  TT.drawLoupeGlyph = function (ctx, x, y, r) {
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.rotate(Math.PI / 4);
+    ctx.fillStyle = '#9b5cff';
+    ctx.fillRect(-r * 0.14, r * 0.8, r * 0.28, r * 1.1);
+    ctx.restore();
+    ctx.beginPath();
+    ctx.arc(0, 0, r, 0, Math.PI * 2);
+    ctx.fillStyle = 'rgba(190,160,255,0.25)';
+    ctx.fill();
+    ctx.strokeStyle = '#9b5cff';
+    ctx.lineWidth = Math.max(2, r * 0.22);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.ellipse(-r * 0.3, -r * 0.36, r * 0.4, r * 0.18, -0.6, 0, Math.PI * 2);
+    ctx.fillStyle = 'rgba(255,255,255,0.55)';
+    ctx.fill();
+    ctx.restore();
   };
-})(typeof window !== 'undefined' ? window : globalThis);
+
+  // ---- main entry ------------------------------------------------------------------
+  function drawPlates(ctx, app, st, now) {
+    if (!st) return;
+    // Frames FIRST, then plate contents: drawFrame fills the whole frame
+    // rect (including the viewport) with the dark frame colour, so it
+    // must go down before paintPlate or it covers the painted scene.
+    // The strip/rail live above the viewport and the outer stroke sits
+    // outside it, so painting the scene afterwards leaves them intact.
+    drawFrame(ctx, st, 'L');
+    drawFrame(ctx, st, 'R');
+    paintPlate(ctx, st, 'L');
+    paintPlate(ctx, st, 'R');
+    drawMarkers(ctx, st);
+    drawFogs(ctx, st, now);
+    drawBursts(ctx, app, now);
+
+    // loupe: staged pose wins, otherwise follow pointer hover during play
+    var pose = app && app.loupePose;
+    if (pose && pose.show && pose.x != null && pose.y != null) {
+      drawLoupe(ctx, pose.x, pose.y);
+    } else if (app && app.hover && app.hover.x != null && app.hover.y != null && !app.loupePose) {
+      var hv = app.hover;
+      var inPlay = !(app.screen && app.screen !== 'play');
+      if (inPlay) drawLoupe(ctx, hv.x, hv.y);
+    }
+  }
+  TT.drawPlates = drawPlates;
+  TT.renderPlates = drawPlates;
+  TT.drawPlayfield = drawPlates;
+})();

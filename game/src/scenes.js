@@ -153,6 +153,16 @@
     return obj;
   }
 
+  // The four staging moods of a zone, by index. The atlas shows the
+  // mood name under each thumbnail, and the settlement audit groups
+  // cleared scenes by zone, so both read the names from here instead
+  // of hard-coding their own copies.
+  TT.zoneVariantName = function (zoneIdx, variantIdx) {
+    var zone = TT.ZONES[Math.max(0, Math.min(TT.ZONES.length - 1, zoneIdx | 0))];
+    var v = Math.max(0, Math.min(zone.variants.length - 1, variantIdx | 0));
+    return zone.variants[v];
+  };
+
   TT.buildObjects = function (sceneId) {
     var meta = TT.sceneMeta(sceneId);
     var zone = TT.ZONES[meta.zoneIdx];

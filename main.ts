@@ -1,22 +1,18 @@
-// Twin Tide entry point. The game itself is static HTML/CSS/JS under
-// game/ (classic scripts, no build, opens from file://). Running this
-// file stages a submission folder: the game tree, the approved
-// screenshots, and a dossier.json built by the kit's vendor library.
-//
-//   node main.ts                          -> writes to /output (grader)
-//   MAKEFUN_OUTPUT_DIR=out node main.ts   -> writes to ./out (local)
-
-import { cpSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+// Hand-in staging for Twin Tide.
+// Copies the playable game/ tree and the named screenshots into the
+// output directory, then asks the vendored make.fun library to build
+// dossier.json from exactly that staged tree. Run with:
+//   node main.ts
+//   MAKEFUN_OUTPUT_DIR=out node main.ts
+// The output directory defaults to /output, where the grader looks.
+import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { buildDossier, DossierError, type DossierCaps } from './vendor/makefun-game.ts';
+import { buildDossier, DossierError } from './vendor/makefun-game.ts';
 
-const here = fileURLToPath(new URL('.', import.meta.url));
-const destination = process.env.MAKEFUN_OUTPUT_DIR ?? '/output';
-
-// Submission limits for this competition, passed straight to the kit's
-// dossier builder so an over-limit entry fails here instead of later.
-const limits: DossierCaps = {
+// Caps handed to buildDossier: they mirror the gate the scorer applies,
+// so a local run fails in exactly the same places the real one would.
+const DOSSIER_CAPS = {
   text_max_bytes: 163840,
   screenshots: { max: 4, max_bytes: 262144 },
   game_max_files: 993,
@@ -24,54 +20,89 @@ const limits: DossierCaps = {
   game_path_max_bytes: 1000,
 };
 
-function approvedShots(): string[] | null {
-  const manifest = join(here, 'shots.json');
-  if (!existsSync(manifest)) return null;
-  try {
-    const entries = JSON.parse(readFileSync(manifest, 'utf8')) as { name?: unknown }[];
-    const names = entries
-      .map((entry) => entry?.name)
-      .filter((name): name is string => typeof name === 'string');
-    return names.length > 0 ? names : null;
-  } catch {
-    return null;
-  }
+function repoRoot(): string {
+  return resolve(fileURLToPath(new URL('.', import.meta.url)));
 }
 
-function stageScreenshots(into: string): void {
-  const sourceDir = join(here, 'screenshots');
-  if (!existsSync(sourceDir)) return;
-  mkdirSync(into, { recursive: true });
-  const approved = approvedShots();
-  if (approved === null) {
-    // No manifest: stage the whole folder as-is.
-    cpSync(sourceDir, into, { recursive: true });
-    return;
+function outputDir(): string {
+  const picked = process.env.MAKEFUN_OUTPUT_DIR || '/output';
+  return isAbsolute(picked) ? picked : resolve(process.cwd(), picked);
+}
+
+// Names of the screenshots to stage, read from shots.json at the repo
+// root. Only those files are copied, in the order the file lists them,
+// so stray captures in screenshots/ never reach the dossier.
+function shotNames(root: string): string[] {
+  const listPath = join(root, 'shots.json');
+  const parsed: unknown = JSON.parse(readFileSync(listPath, 'utf8'));
+  if (!Array.isArray(parsed)) {
+    throw new Error(`shots.json: expected a list of {name, query} entries`);
   }
-  // With a manifest, stage exactly the named shots in order. Anything
-  // else in screenshots/ is stale (e.g. renamed shots that a web upload
-  // could not delete) and must not reach the dossier, which caps the
-  // screenshot count and would refuse the entry.
-  for (const name of approved) {
+  const names: string[] = [];
+  for (const entry of parsed) {
+    const name = (entry as { name?: unknown })?.name;
+    if (typeof name !== 'string' || name === '') {
+      throw new Error('shots.json: an entry without a file name');
+    }
+    names.push(name);
+  }
+  return names;
+}
+
+// Replace one staged subtree with a fresh copy of its source. Clearing
+// the destination first keeps leftovers from earlier runs out of the
+// dossier, which must describe the staged tree and nothing else.
+function restage(sourceDir: string, destDir: string): void {
+  rmSync(destDir, { recursive: true, force: true });
+  mkdirSync(destDir, { recursive: true });
+  cpSync(sourceDir, destDir, { recursive: true });
+}
+
+function stageGame(root: string, out: string): void {
+  const source = join(root, 'game');
+  if (!existsSync(source)) {
+    throw new Error(`game/: no such directory under ${root}`);
+  }
+  restage(source, join(out, 'game'));
+}
+
+function stageShots(root: string, out: string): string[] {
+  const names = shotNames(root);
+  const sourceDir = join(root, 'screenshots');
+  const destDir = join(out, 'screenshots');
+  rmSync(destDir, { recursive: true, force: true });
+  mkdirSync(destDir, { recursive: true });
+  for (const name of names) {
     const from = join(sourceDir, name);
-    if (existsSync(from)) cpSync(from, join(into, name));
+    if (!existsSync(from)) {
+      throw new Error(`screenshots/${name}: listed in shots.json but missing`);
+    }
+    cpSync(from, join(destDir, name));
   }
+  return names;
 }
 
-mkdirSync(destination, { recursive: true });
-cpSync(join(here, 'game'), join(destination, 'game'), { recursive: true });
-stageScreenshots(join(destination, 'screenshots'));
+function main(): void {
+  const root = repoRoot();
+  const out = outputDir();
+  mkdirSync(out, { recursive: true });
+
+  stageGame(root, out);
+  const shots = stageShots(root, out);
+
+  const dossier = buildDossier(out, DOSSIER_CAPS);
+  writeFileSync(join(out, 'dossier.json'), dossier);
+  console.log(`staged game/ and ${shots.length} screenshot(s) into ${out}`);
+  console.log(`wrote ${join(out, 'dossier.json')} (${dossier.byteLength} bytes)`);
+}
 
 try {
-  const dossier = buildDossier(destination, limits);
-  writeFileSync(join(destination, 'dossier.json'), dossier);
-  console.log('dossier.json written to ' + destination);
-} catch (failure) {
-  if (failure instanceof DossierError) {
-    console.error('Refused by the dossier builder: ' + failure.message);
-    console.error('Reproduce locally with: MAKEFUN_OUTPUT_DIR=out node main.ts');
+  main();
+} catch (err) {
+  if (err instanceof DossierError) {
+    console.error(err.message);
     process.exitCode = 1;
   } else {
-    throw failure;
+    throw err;
   }
 }

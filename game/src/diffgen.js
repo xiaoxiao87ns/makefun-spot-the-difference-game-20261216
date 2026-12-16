@@ -1,9 +1,10 @@
-// Difference generator: takes a scene's authored object list and derives
-// the right-hand plate by applying exactly 8 typed mutations - color,
-// missing, added, moved, rotated, scaled, flipped - at seeded, well-spaced
-// anchor points. Every scene therefore has exactly 8 clickable differences
-// (24 scenes x 8 = 192), each with a left-plate centre and a right-plate
-// centre in scene coordinates.
+// Twin Tide difference generation: from the authored left print, build
+// the right print by applying exactly 8 typed mutations - 2 recolors and
+// 1 each of missing, added, moved, rotated, scaled, flipped. Every diff
+// centre is the mutated object's own centre on each plate (moved diffs
+// carry separate left/right centres), centres stay at least 100 units
+// apart, and a mutation is only applied to objects whose TYPE_INFO makes
+// it visible (spin for rotation, asym for a mirror flip).
 (function (g) {
   'use strict';
   var TT = g.TT = g.TT || {};
@@ -11,209 +12,230 @@
   TT.MUTATION_KINDS = ['color', 'missing', 'added', 'moved', 'rotated', 'scaled', 'flipped'];
   TT.DIFF_RADIUS = 64;
 
-  var PATTERN = ['color', 'color', 'missing', 'added', 'moved', 'rotated', 'scaled', 'flipped'];
+  var MIN_SPACING = 100;
+  var KIND_LABEL = {
+    color: ' recolored',
+    missing: ' vanished',
+    moved: ' shifted',
+    rotated: ' turned',
+    scaled: ' resized',
+    flipped: ' mirrored'
+  };
 
-  function clone(objs) { return JSON.parse(JSON.stringify(objs)); }
-
-  function compatible(kind, type) {
-    var info = TT.TYPE_INFO[type];
-    if (kind === 'rotated') return !!(info && (info.asym || info.spin));
-    if (kind === 'flipped') return !!(info && info.asym);
-    return true;
+  function clone(obj) {
+    var out = {};
+    for (var k in obj) {
+      if (Object.prototype.hasOwnProperty.call(obj, k)) out[k] = obj[k];
+    }
+    return out;
   }
 
-  function dist2(ax, ay, bx, by) { var dx = ax - bx, dy = ay - by; return dx * dx + dy * dy; }
+  function dist(x1, y1, x2, y2) {
+    var dx = x1 - x2, dy = y1 - y2;
+    return Math.sqrt(dx * dx + dy * dy);
+  }
 
-  function farFromAll(x, y, pts, min) {
-    for (var i = 0; i < pts.length; i++) {
-      if (dist2(x, y, pts[i].x, pts[i].y) < min * min) return false;
+  function minDistToCentres(x, y, centres) {
+    var best = Infinity;
+    for (var i = 0; i < centres.length; i++) {
+      var d = dist(x, y, centres[i].x, centres[i].y);
+      if (d < best) best = d;
     }
-    return true;
+    return best;
+  }
+
+  function shuffle(rng, arr) {
+    if (typeof TT.shuffle === 'function') {
+      var r = TT.shuffle(rng, arr);
+      return r || arr;
+    }
+    for (var i = arr.length - 1; i > 0; i--) {
+      var j = Math.floor(rng() * (i + 1));
+      var t = arr[i]; arr[i] = arr[j]; arr[j] = t;
+    }
+    return arr;
+  }
+
+  function hexDist(a, b) {
+    var na = parseInt(a.slice(1), 16), nb = parseInt(b.slice(1), 16);
+    var dr = ((na >> 16) & 255) - ((nb >> 16) & 255);
+    var dg = ((na >> 8) & 255) - ((nb >> 8) & 255);
+    var db = (na & 255) - (nb & 255);
+    return dr * dr + dg * dg + db * db;
+  }
+
+  // Recolor target: the palette color furthest from the current one, so
+  // the change always reads at thumbnail size.
+  function otherColor(rng, type, current) {
+    var palette = TT.TYPE_INFO[type].colors;
+    var best = palette[0], bestD = -1;
+    for (var i = 0; i < palette.length; i++) {
+      if (palette[i] === current) continue;
+      var d = hexDist(palette[i], current) + rng() * 400;
+      if (d > bestD) { bestD = d; best = palette[i]; }
+    }
+    return best;
+  }
+
+  // Pick an unused object satisfying `ok`, at least MIN_SPACING from every
+  // already-chosen centre, preferring the candidate farthest from them.
+  function pickObject(rng, left, used, centres, ok) {
+    var bestIdx = -1, bestScore = -1;
+    for (var i = 0; i < left.length; i++) {
+      if (used[i] || !ok(left[i])) continue;
+      var md = minDistToCentres(left[i].x, left[i].y, centres);
+      if (md < MIN_SPACING) continue;
+      var score = md + rng() * 30;
+      if (score > bestScore) { bestScore = score; bestIdx = i; }
+    }
+    return bestIdx;
+  }
+
+  function selectObjects(rng, left) {
+    var plan = [
+      { kind: 'rotated', ok: function (o) { return TT.TYPE_INFO[o.type].spin; } },
+      { kind: 'flipped', ok: function (o) { return TT.TYPE_INFO[o.type].asym; } },
+      { kind: 'color', ok: function () { return true; } },
+      { kind: 'color', ok: function () { return true; } },
+      { kind: 'missing', ok: function () { return true; } },
+      { kind: 'moved', ok: function () { return true; } },
+      { kind: 'scaled', ok: function () { return true; } }
+    ];
+    for (var attempt = 0; attempt < 40; attempt++) {
+      var used = {}, centres = [], picks = {}, okAll = true;
+      for (var p = 0; p < plan.length; p++) {
+        var idx = pickObject(rng, left, used, centres, plan[p].ok);
+        if (idx < 0) { okAll = false; break; }
+        used[idx] = true;
+        centres.push({ x: left[idx].x, y: left[idx].y });
+        picks[plan[p].kind + ':' + p] = idx;
+      }
+      if (okAll) {
+        var out = [];
+        for (var q = 0; q < plan.length; q++) {
+          out.push({ kind: plan[q].kind, idx: picks[plan[q].kind + ':' + q] });
+        }
+        return out;
+      }
+    }
+    return null;
+  }
+
+  function findAddedSpot(rng, left, centres) {
+    var types = Object.keys(TT.TYPE_INFO);
+    var best = null, bestScore = -1;
+    for (var t = 0; t < 220; t++) {
+      var x = 70 + rng() * 860;
+      var y = 70 + rng() * 630;
+      var mdC = minDistToCentres(x, y, centres);
+      if (mdC < MIN_SPACING) continue;
+      var mdO = Infinity;
+      for (var i = 0; i < left.length; i++) {
+        var d = dist(x, y, left[i].x, left[i].y);
+        if (d < mdO) mdO = d;
+      }
+      var score = mdC + mdO * 0.3 + rng() * 20;
+      if (score > bestScore) {
+        bestScore = score;
+        best = { x: Math.round(x), y: Math.round(y), type: types[Math.floor(rng() * types.length)] };
+      }
+    }
+    return best;
   }
 
   TT.buildScene = function (sceneId) {
-    var built = TT.buildObjects(sceneId);
-    var meta = built.meta, zone = built.zone, left = built.objects;
-    var rng = TT.makeRng(meta.seed ^ 0x51ab3);
-    var right = clone(left);
-    var byId = {};
-    right.forEach(function (o) { byId[o.id] = o; });
+    var meta = TT.sceneMeta(sceneId);
+    var zone = TT.ZONES[meta.zoneIdx];
+    var left = TT.buildObjects(sceneId);
+    var rng = TT.makeRng((meta.seed ^ 2654435761) >>> 0);
 
-    // Pick 8 well-spaced anchor objects, guaranteeing at least 3 anchors
-    // whose silhouette supports rotated/flipped mutations (asym or spin),
-    // so the mutation pattern always lands completely.
-    var order = TT.shuffle(rng, left.slice());
-    var asymOrder = TT.shuffle(rng, left.filter(function (o) {
-      var inf = TT.TYPE_INFO[o.type];
-      return inf && (inf.asym || inf.spin);
-    }));
-    function asymCapable(o) {
-      var inf = TT.TYPE_INFO[o.type];
-      return !!(inf && (inf.asym || inf.spin));
-    }
-    var anchors = [];
-    var minSep = 165;
-    while (minSep >= 100) {
-      anchors = [];
-      var ai2;
-      for (ai2 = 0; ai2 < asymOrder.length && anchors.length < 3; ai2++) {
-        if (farFromAll(asymOrder[ai2].x, asymOrder[ai2].y, anchors, minSep)) anchors.push(asymOrder[ai2]);
-      }
-      for (var i = 0; i < order.length && anchors.length < 8; i++) {
-        var cand = order[i];
-        var dup = false;
-        for (var q = 0; q < anchors.length; q++) if (anchors[q].id === cand.id) dup = true;
-        if (!dup && farFromAll(cand.x, cand.y, anchors, minSep)) anchors.push(cand);
-      }
-      var asymCount = anchors.filter(asymCapable).length;
-      if (anchors.length === 8 && asymCount >= 3) break;
-      if (minSep <= 100) break;
-      minSep -= 15;
-    }
+    var entries = selectObjects(rng, left);
+    var centres = entries.map(function (e) { return { x: left[e.idx].x, y: left[e.idx].y }; });
+    var addedSpot = findAddedSpot(rng, left, centres);
+    entries.push({ kind: 'added', spot: addedSpot });
+    shuffle(rng, entries);
 
-    // Assign mutations scarce-first: flipped and rotated land on capable
-    // anchors before anything else can claim them; the rest (all
-    // any-type) fill the remaining anchors from a shuffled pool.
-    var pool = TT.shuffle(rng, PATTERN.slice());
-    function takeKind(kind) {
-      var ix = pool.indexOf(kind);
-      if (ix === -1) return false;
-      pool.splice(ix, 1);
-      return true;
-    }
-    var kinds = new Array(anchors.length).fill(null);
-    var flipAt = -1, rotAt = -1;
-    for (var fa = 0; fa < anchors.length; fa++) {
-      var fi = TT.TYPE_INFO[anchors[fa].type];
-      if (fi && fi.asym) { flipAt = fa; break; }
-    }
-    if (flipAt >= 0 && takeKind('flipped')) kinds[flipAt] = 'flipped';
-    for (var ra = 0; ra < anchors.length; ra++) {
-      if (ra === flipAt) continue;
-      if (asymCapable(anchors[ra])) { rotAt = ra; break; }
-    }
-    if (rotAt >= 0 && takeKind('rotated')) kinds[rotAt] = 'rotated';
-    for (var ga = 0; ga < anchors.length; ga++) {
-      if (kinds[ga]) continue;
-      var got = null;
-      for (var m2 = 0; m2 < pool.length; m2++) {
-        if (compatible(pool[m2], anchors[ga].type)) { got = pool.splice(m2, 1)[0]; break; }
-      }
-      kinds[ga] = got || 'color';
-    }
-
+    var right = left.map(clone);
+    var removedIds = {};
     var diffs = [];
-    var centers = anchors.map(function (a) { return { x: a.x, y: a.y }; });
 
-    anchors.forEach(function (anchor, ai) {
-      var kind = kinds[ai] || 'color';
-      var info = TT.TYPE_INFO[anchor.type];
-      var ro = byId[anchor.id];
-      var d = {
-        id: 'd' + diffs.length,
-        kind: kind,
-        type: anchor.type,
-        lx: anchor.x, ly: anchor.y,
-        rx: anchor.x, ry: anchor.y,
-        r: TT.DIFF_RADIUS,
-        label: ''
-      };
-      if (kind === 'color') {
-        var alt = zone.palette.filter(function (c) { return c !== anchor.color; });
-        ro.color = alt[rng.int(alt.length)];
-        d.label = info.label + ' changed color';
-      } else if (kind === 'missing') {
-        right = right.filter(function (o) { return o.id !== anchor.id; });
-        d.label = info.label + ' missing';
-      } else if (kind === 'added') {
-        var placed = null;
-        for (var t = 0; t < 3000 && !placed; t++) {
-          var ex = Math.round(rng.range(90, 910));
-          var ey = Math.round(rng.range(120, 670));
-          if (farFromAll(ex, ey, left, 110) && farFromAll(ex, ey, centers, 130)) {
-            placed = { x: ex, y: ey };
-          }
-        }
-        // Denser Final scenes can leave no strict spot: relax the
-        // object-distance (still clear of neighbours) but never the
-        // centre spacing, so diff centres stay >=100 apart.
-        for (var t2 = 0; t2 < 3000 && !placed; t2++) {
-          var ex2 = Math.round(rng.range(90, 910));
-          var ey2 = Math.round(rng.range(120, 670));
-          if (farFromAll(ex2, ey2, left, 72) && farFromAll(ex2, ey2, centers, 115)) {
-            placed = { x: ex2, y: ey2 };
-          }
-        }
-        if (!placed) {
-          for (var ring = 0; ring < 24 && !placed; ring++) {
-            var ra = ring * (Math.PI / 12);
-            var rx2 = Math.round(Math.max(90, Math.min(910, anchor.x + Math.cos(ra) * 150)));
-            var ry2 = Math.round(Math.max(120, Math.min(670, anchor.y + Math.sin(ra) * 150)));
-            if (farFromAll(rx2, ry2, centers, 115)) placed = { x: rx2, y: ry2 };
-          }
-        }
-        if (!placed) placed = { x: Math.max(90, Math.min(910, anchor.x + 130)), y: Math.max(120, Math.min(670, anchor.y - 70)) };
+    entries.forEach(function (entry, pos) {
+      var id = pos + 1;
+      var lx, ly, rx, ry, type, label;
+      if (entry.kind === 'added') {
+        var info = TT.TYPE_INFO[addedSpot.type];
         var extra = {
-          id: 'extra-' + d.id,
-          type: rng.pick(zone.pool),
-          x: placed.x, y: placed.y,
-          s: Math.round(rng.range(85, 115)) / 100,
-          rot: 0, flip: false,
-          color: rng.pick(zone.palette),
-          accent: rng.pick(zone.palette)
+          id: 'extra-' + id,
+          type: addedSpot.type,
+          x: addedSpot.x,
+          y: addedSpot.y,
+          s: Math.round((0.85 + rng() * 0.35) * 100) / 100,
+          rot: 0,
+          flip: false,
+          color: info.colors[Math.floor(rng() * info.colors.length)],
+          accent: info.accents[Math.floor(rng() * info.accents.length)]
         };
         right.push(extra);
-        d.type = extra.type;
-        d.lx = placed.x; d.ly = placed.y;
-        d.rx = placed.x; d.ry = placed.y;
-        d.label = 'extra ' + TT.TYPE_INFO[extra.type].label;
-      } else if (kind === 'moved') {
-        var ang = rng.range(0, Math.PI * 2);
-        var mag = rng.range(62, 92);
-        var nx = Math.round(anchor.x + Math.cos(ang) * mag);
-        var ny = Math.round(anchor.y + Math.sin(ang) * mag * 0.7);
-        if (nx < 70 || nx > 930 || ny < 95 || ny > 695) {
-          nx = Math.round(anchor.x - Math.cos(ang) * mag);
-          ny = Math.round(anchor.y - Math.sin(ang) * mag * 0.7);
+        lx = rx = extra.x;
+        ly = ry = extra.y;
+        type = extra.type;
+        label = 'extra ' + info.label;
+      } else {
+        var src = left[entry.idx];
+        var dst = right[entry.idx];
+        lx = rx = src.x;
+        ly = ry = src.y;
+        type = src.type;
+        label = TT.TYPE_INFO[type].label + KIND_LABEL[entry.kind];
+        if (entry.kind === 'color') {
+          dst.color = otherColor(rng, type, src.color);
+        } else if (entry.kind === 'missing') {
+          removedIds[src.id] = true;
+        } else if (entry.kind === 'moved') {
+          var ang = rng() * Math.PI * 2;
+          var mag = 40 + rng() * 20;
+          rx = Math.max(46, Math.min(954, Math.round(src.x + Math.cos(ang) * mag)));
+          ry = Math.max(46, Math.min(722, Math.round(src.y + Math.sin(ang) * mag)));
+          if (dist(lx, ly, rx, ry) < 28) {
+            rx = Math.max(46, Math.min(954, lx + (lx < 500 ? 44 : -44)));
+            ry = ly;
+          }
+          dst.x = rx;
+          dst.y = ry;
+        } else if (entry.kind === 'rotated') {
+          var delta = (rng() < 0.5 ? -1 : 1) * (30 + Math.round(rng() * 30));
+          if (Math.abs(Math.abs(delta) - 45) < 7) delta += delta > 0 ? 18 : -18;
+          dst.rot = src.rot + delta;
+        } else if (entry.kind === 'scaled') {
+          var factor = src.s > 1.2 ? 0.58 + rng() * 0.08
+            : (rng() < 0.5 ? 0.58 + rng() * 0.08 : 1.42 + rng() * 0.18);
+          dst.s = Math.round(src.s * factor * 100) / 100;
+        } else if (entry.kind === 'flipped') {
+          dst.flip = !src.flip;
         }
-        nx = Math.max(70, Math.min(930, nx));
-        ny = Math.max(95, Math.min(695, ny));
-        ro.x = nx; ro.y = ny;
-        d.rx = nx; d.ry = ny;
-        d.label = info.label + ' moved';
-      } else if (kind === 'rotated') {
-        ro.rot = (rng.chance(50) ? -1 : 1) * Math.round(rng.range(42, 78));
-        d.label = info.label + ' turned';
-      } else if (kind === 'scaled') {
-        var f = rng.chance(50) ? 0.6 : 1.48;
-        ro.s = Math.round(ro.s * f * 100) / 100;
-        d.r = Math.round(TT.DIFF_RADIUS * Math.max(1, f));
-        d.label = info.label + (f < 1 ? ' shrank' : ' grew bigger');
-      } else if (kind === 'flipped') {
-        ro.flip = !ro.flip;
-        d.label = info.label + ' flipped';
       }
-      diffs.push(d);
+      diffs.push({
+        id: id, kind: entry.kind, type: type, label: label,
+        lx: lx, ly: ly, rx: rx, ry: ry, r: TT.DIFF_RADIUS
+      });
     });
 
-    return {
-      meta: meta, zone: zone,
-      left: left, right: right, diffs: diffs,
-      sceneId: sceneId
-    };
+    right = right.filter(function (o) { return !removedIds[o.id]; });
+    return { meta: meta, zone: zone, left: left, right: right, diffs: diffs };
   };
 
-  // Hit test in scene coordinates. side 'L' tests left centres, 'R' tests
-  // right centres (the caller un-shifts the right plate by the plate
-  // offset first). Returns the diff or null.
+  // Radius hit test in scene coordinates. The caller has already removed
+  // the right plate's shown slide offset, so each side tests against its
+  // own centres. Returns the nearest diff within its radius, or null.
   TT.diffAt = function (scene, side, x, y) {
-    var best = null, bestD = Infinity;
+    var best = null, bestD2 = Infinity;
     for (var i = 0; i < scene.diffs.length; i++) {
       var d = scene.diffs[i];
       var cx = side === 'R' ? d.rx : d.lx;
       var cy = side === 'R' ? d.ry : d.ly;
-      var dd = dist2(x, y, cx, cy);
-      if (dd <= d.r * d.r && dd < bestD) { bestD = dd; best = d; }
+      var dx = x - cx, dy = y - cy;
+      var d2 = dx * dx + dy * dy;
+      if (d2 <= d.r * d.r && d2 < bestD2) { bestD2 = d2; best = d; }
     }
     return best;
   };

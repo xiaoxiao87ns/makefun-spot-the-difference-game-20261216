@@ -1,91 +1,80 @@
-// Synthesized sound: Web Audio bleeps only, no audio files. Fully guarded
-// so headless tests (no AudioContext) can toggle mute and fire cues safely.
+// Synthesized cues for Twin Tide: short Web Audio oscillator sweeps, no
+// audio files. Context is lazy, mute is one flag, headless-safe throughout.
 (function (g) {
   'use strict';
   var TT = g.TT = g.TT || {};
-
-  var ctx = null, master = null, unlocked = false;
+  var actx = null, bus = null, muted = false;
 
   function ensureCtx() {
-    if (ctx) return ctx;
-    if (!unlocked) return null; // browsers require a user gesture first
-    var AC = (typeof window !== 'undefined') && (window.AudioContext || window.webkitAudioContext);
-    if (!AC) return null;
-    ctx = new AC();
-    master = ctx.createGain();
-    master.gain.value = 0.5;
-    master.connect(ctx.destination);
-    return ctx;
+    if (actx) {
+      if (actx.state === 'suspended' && actx.resume) {
+        try { actx.resume(); } catch (e) { /* silent is fine */ }
+      }
+      return actx;
+    }
+    var Ctor = g && (g.AudioContext || g.webkitAudioContext);
+    if (!Ctor) return null;
+    try {
+      actx = new Ctor();
+      bus = actx.createGain();
+      bus.gain.value = 0.5;
+      bus.connect(actx.destination);
+    } catch (e) { actx = null; bus = null; }
+    return actx;
   }
 
-  function tone(freq, dur, type, vol, slideTo, when) {
-    var c = ensureCtx();
-    if (!c || TT.audioMuted) return;
-    var t0 = c.currentTime + (when || 0);
-    var osc = c.createOscillator();
-    var gain = c.createGain();
-    osc.type = type || 'square';
-    osc.frequency.setValueAtTime(freq, t0);
-    if (slideTo) osc.frequency.exponentialRampToValueAtTime(Math.max(20, slideTo), t0 + dur);
-    gain.gain.setValueAtTime(vol || 0.15, t0);
-    gain.gain.exponentialRampToValueAtTime(0.001, t0 + dur);
-    osc.connect(gain); gain.connect(master);
-    osc.start(t0); osc.stop(t0 + dur + 0.02);
+  // One enveloped tone with an optional pitch sweep.
+  function tone(delay, f0, f1, dur, type, vol) {
+    var t0 = actx.currentTime + Math.max(0, delay || 0);
+    var osc = actx.createOscillator(), env = actx.createGain();
+    osc.type = type || 'sine';
+    osc.frequency.setValueAtTime(Math.max(1, f0), t0);
+    osc.frequency.exponentialRampToValueAtTime(Math.max(1, f1), t0 + dur);
+    env.gain.setValueAtTime(0.0001, t0);
+    env.gain.exponentialRampToValueAtTime(Math.max(0.0001, vol), t0 + 0.012);
+    env.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
+    osc.connect(env);
+    env.connect(bus || actx.destination);
+    osc.start(t0);
+    osc.stop(t0 + dur + 0.05);
   }
 
-  function noiseBurst(dur, vol, when) {
-    var c = ensureCtx();
-    if (!c || TT.audioMuted) return;
-    var t0 = c.currentTime + (when || 0);
-    var len = Math.max(1, Math.floor(c.sampleRate * dur));
-    var buf = c.createBuffer(1, len, c.sampleRate);
-    var data = buf.getChannelData(0);
-    for (var i = 0; i < len; i++) data[i] = (Math.random() * 2 - 1) * (1 - i / len);
-    var src = c.createBufferSource();
-    src.buffer = buf;
-    var gain = c.createGain();
-    gain.gain.value = vol || 0.12;
-    src.connect(gain); gain.connect(master);
-    src.start(t0);
-  }
+  TT.unlockAudio = function () { ensureCtx(); };
+  TT.audioMuted = function () { return muted; };
+  TT.setMuted = function (value) { muted = !!value; return muted; };
+  TT.toggleMute = function () { muted = !muted; return muted; };
 
-  TT.audioMuted = false;
-  TT.setMuted = function (m) {
-    TT.audioMuted = !!m;
-    if (master) master.gain.value = m ? 0 : 0.5;
-    return TT.audioMuted;
-  };
-  TT.toggleMute = function () { return TT.setMuted(!TT.audioMuted); };
-
-  TT.sfx = function (name, arg) {
-    if (TT.audioMuted) return;
+  // Named cue; `level` is the find streak, so hot streaks ring higher.
+  // Unknown names, mute, and missing Web Audio are all quiet no-ops.
+  TT.sfx = function (name, level) {
+    if (muted || !ensureCtx()) return;
+    var step = typeof level === 'number' && isFinite(level) ? level : 0;
     try {
       if (name === 'find') {
-        var step = Math.min(arg || 0, 9);
-        tone(620 + step * 55, 0.12, 'square', 0.11);
-        tone(930 + step * 55, 0.14, 'triangle', 0.1, null, 0.06);
+        var base = 540 + Math.min(9, Math.max(0, step)) * 45;
+        tone(0, base, base * 1.5, 0.14, 'sine', 0.32);
+        tone(0.05, base * 2, base * 2.4, 0.1, 'triangle', 0.14);
       } else if (name === 'wrong') {
-        tone(170, 0.2, 'sawtooth', 0.15, 90);
-        noiseBurst(0.14, 0.12);
-      } else if (name === 'lens') {
-        [880, 1174, 1568].forEach(function (f, i) { tone(f, 0.16, 'sine', 0.12, null, i * 0.07); });
-      } else if (name === 'bank') {
-        tone(990, 0.12, 'square', 0.12);
-        tone(1480, 0.2, 'square', 0.12, null, 0.09);
-      } else if (name === 'win') {
-        [523, 659, 784, 1046, 784, 1046, 1318].forEach(function (f, i) { tone(f, 0.22, 'triangle', 0.14, null, i * 0.12); });
-      } else if (name === 'click') {
-        tone(660, 0.07, 'square', 0.08);
+        tone(0, 200, 85, 0.22, 'sawtooth', 0.2);
+        tone(0, 150, 70, 0.25, 'square', 0.1);
       } else if (name === 'already') {
-        tone(440, 0.09, 'sine', 0.08);
+        tone(0, 240, 240, 0.07, 'square', 0.1);
+      } else if (name === 'bank') {
+        tone(0, 392, 392, 0.12, 'triangle', 0.24);
+        tone(0.09, 587, 587, 0.2, 'triangle', 0.24);
+        tone(0.09, 294, 294, 0.2, 'sine', 0.1);
+      } else if (name === 'lens') {
+        tone(0, 880, 1318, 0.18, 'sine', 0.26);
+        tone(0.06, 1318, 1760, 0.14, 'triangle', 0.14);
+      } else if (name === 'win') {
+        var notes = [523, 659, 784, 1046];
+        for (var i = 0; i < notes.length; i++) tone(i * 0.09, notes[i], notes[i], 0.24, 'triangle', 0.26);
+      } else if (name === 'timeout') {
+        tone(0, 440, 220, 0.4, 'sawtooth', 0.18);
+        tone(0.15, 330, 165, 0.4, 'square', 0.12);
+      } else if (name === 'click') {
+        tone(0, 720, 660, 0.05, 'square', 0.12);
       }
-    } catch (e) { /* audio is decoration; never break play */ }
-  };
-
-  TT.unlockAudio = function () {
-    unlocked = true;
-    var c = ensureCtx();
-    if (c && c.state === 'suspended') c.resume();
-    return !!c;
+    } catch (e) { /* a broken audio stack must not break the loop */ }
   };
 })(typeof window !== 'undefined' ? window : globalThis);

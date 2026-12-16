@@ -1,180 +1,188 @@
-// Scene catalogue: 6 harbor zones x 4 variants = 24 scenes. Object lists
-// are placed by a seeded RNG (one stream per scene), so every scene is
-// fully reproducible and the 8 differences per scene are derived from the
-// same object list by diffgen.js. Scene space is 1000 x 768 units; the
-// playfield plates render it at 0.56 scale.
+// Twin Tide scene data: the 1000x768 scene space, 20 illustrated object
+// types, 6 harbor zones x 4 staged variants (24 scenes), and the seeded
+// object placement. Each variant owns its placement band, scale band and
+// density, plus one large hero subject, so the four scenes of a zone are
+// staged individually rather than recoloured from one template.
+//
+// TYPE_INFO fields: label (shown on the reward card), asym (a mirror flip
+// is visible, so 'flipped' mutations may use it), spin (a rotation reads
+// clearly, so 'rotated' mutations may use it), colors (main-fill palette;
+// every object also carries one accent color for its detail paint).
 (function (g) {
   'use strict';
   var TT = g.TT = g.TT || {};
 
   TT.SCENE_W = 1000;
   TT.SCENE_H = 768;
-
-  // Per-type capabilities. rot/flip mutations need an asymmetric silhouette
-  // (a flipped crate looks identical), so diffgen only assigns those
-  // mutations to types flagged asym / spin.
-  TT.TYPE_INFO = {
-    boat:      { asym: true,  label: 'boat' },
-    sailboat:  { asym: true,  label: 'sailboat' },
-    crate:     { asym: false, label: 'crate' },
-    barrel:    { asym: false, label: 'barrel' },
-    buoy:      { asym: false, label: 'buoy' },
-    gull:      { asym: true,  label: 'gull' },
-    flag:      { asym: true,  label: 'flag' },
-    netPile:   { asym: false, label: 'net pile' },
-    stall:     { asym: false, label: 'stall' },
-    basket:    { asym: false, label: 'basket' },
-    umbrella:  { asym: true,  label: 'umbrella' },
-    sign:      { asym: true,  label: 'signpost' },
-    lantern:   { asym: false, label: 'lantern' },
-    ropeCoil:  { asym: false, label: 'rope coil' },
-    wheel:     { asym: false, spin: true, label: "ship's wheel" },
-    bucket:    { asym: true,  label: 'bucket' },
-    lighthouse:{ asym: false, label: 'lighthouse' },
-    rock:      { asym: true,  label: 'rock' },
-    starfish:  { asym: false, spin: true, label: 'starfish' },
-    pierPost:  { asym: true,  label: 'pier post' },
-    boatHull:  { asym: true,  label: 'hull on stands' },
-    mast:      { asym: true,  label: 'mast' },
-    cloud:     { asym: true,  label: 'cloud' },
-    tree:      { asym: true,  label: 'tree' }
-  };
-
-  var ZONES = [
-    {
-      name: 'Harbor Dawn',
-      sky: ['#ffd9a0', '#ff9e7d'], far: '#2e7f8f', ground: '#c98d5f', groundLine: '#a96f43',
-      pool: ['boat', 'sailboat', 'crate', 'buoy', 'gull', 'flag', 'netPile', 'barrel', 'cloud', 'ropeCoil'],
-      palette: ['#e84a3c', '#2e7f8f', '#f2b234', '#3f7cac', '#7fb069', '#e07a3f'],
-      variants: ['First Light', 'Calm Water', 'Busy Quay', 'Golden Hour']
-    },
-    {
-      name: 'Market Row',
-      sky: ['#ffe8c2', '#ffb37d'], far: '#b85c48', ground: '#a9805a', groundLine: '#8a6544',
-      pool: ['stall', 'crate', 'basket', 'umbrella', 'sign', 'lantern', 'barrel', 'flag', 'tree', 'gull'],
-      palette: ['#d94f30', '#2e8f86', '#f2b234', '#8c5aa8', '#3f7cac', '#c94f6d'],
-      variants: ['Morning Stall', 'Fruit Row', 'Cloth Corner', 'Festival Prep']
-    },
-    {
-      name: 'Lantern Festival',
-      sky: ['#3b2a63', '#7a3b69'], far: '#2a2148', ground: '#4a3566', groundLine: '#382a52',
-      pool: ['lantern', 'boat', 'flag', 'buoy', 'wheel', 'gull', 'sign', 'basket', 'cloud'],
-      palette: ['#ffcf3f', '#ff6b4a', '#ff4f8b', '#4ad2ff', '#7dff6a', '#ffa53f'],
-      variants: ['Dusk Procession', 'River of Lights', 'Paper Moon', 'Grand Illumination']
-    },
-    {
-      name: 'Boatyard',
-      sky: ['#bfe3f2', '#7fc4de'], far: '#5b8a99', ground: '#9c8465', groundLine: '#7d6850',
-      pool: ['boatHull', 'mast', 'crate', 'barrel', 'ropeCoil', 'wheel', 'netPile', 'bucket', 'sailboat'],
-      palette: ['#c94f30', '#33658a', '#f2b234', '#6a994e', '#bc4749', '#2a9d8f'],
-      variants: ['Keel Row', 'Sail Loft', 'Paint Shed', 'Launch Day']
-    },
-    {
-      name: 'Lighthouse Point',
-      sky: ['#a8d8ea', '#5b9bc4'], far: '#2f6f8f', ground: '#8d8578', groundLine: '#6f685c',
-      pool: ['lighthouse', 'boat', 'buoy', 'gull', 'flag', 'rock', 'starfish', 'ropeCoil', 'cloud'],
-      palette: ['#e84a3c', '#f5f0e6', '#2e7f8f', '#f2b234', '#46606e', '#ff8c42'],
-      variants: ['North Beacon', 'Rocky Shore', 'Fog Signal', 'Storm Watch']
-    },
-    {
-      name: 'Night Pier',
-      sky: ['#16283f', '#2b4a6b'], far: '#1d3349', ground: '#3d4a57', groundLine: '#2c3844',
-      pool: ['pierPost', 'lantern', 'boat', 'netPile', 'buoy', 'bucket', 'wheel', 'gull', 'crate'],
-      palette: ['#ffb347', '#ff6b4a', '#4ad2ff', '#7fb069', '#e8e3d3', '#ff8fb3'],
-      variants: ['Moon Tide', 'Quiet Berth', 'Night Catch', 'Last Ferry']
-    }
-  ];
-
-  TT.ZONES = ZONES;
   TT.SCENE_COUNT = 24;
   TT.DIFFS_PER_SCENE = 8;
 
+  var ROMAN = ['I', 'II', 'III', 'IV'];
+
+  function hashFallback(str) {
+    var h = 2166136261;
+    for (var i = 0; i < str.length; i++) {
+      h ^= str.charCodeAt(i);
+      h = Math.imul(h, 16777619);
+    }
+    return h >>> 0;
+  }
+  function hashSeed(str) {
+    if (typeof TT.hashSeed === 'function') return TT.hashSeed(str) >>> 0;
+    return hashFallback(str);
+  }
+  function pick(rng, arr) { return arr[Math.floor(rng() * arr.length) % arr.length]; }
+  function range(rng, a, b) { return a + rng() * (b - a); }
+
+  TT.TYPE_INFO = {
+    boat:      { label: 'boat',       asym: true,  spin: true,  colors: ['#c8432b', '#2e6fb7', '#e0a100', '#3f9e63'], accents: ['#f5ead6', '#ffb02e', '#35d3e8'] },
+    sailboat:  { label: 'sailboat',   asym: true,  spin: true,  colors: ['#f5f0e6', '#e85d4a', '#35a7d3', '#f2c14e'], accents: ['#c8432b', '#2e6fb7', '#ffb02e'] },
+    crate:     { label: 'crate',      asym: false, spin: true,  colors: ['#b07a3f', '#8a5a2b', '#c99a5b'],             accents: ['#5d3d1e', '#e8d9bd'] },
+    barrel:    { label: 'barrel',     asym: false, spin: false, colors: ['#8a5a2b', '#6b4a2f', '#a9743f'],             accents: ['#3d2c17', '#d9b380'] },
+    buoy:      { label: 'buoy',       asym: false, spin: false, colors: ['#e84a35', '#f07818', '#d3382c'],             accents: ['#f5ead6', '#2e6fb7'] },
+    gull:      { label: 'gull',       asym: true,  spin: true,  colors: ['#dfe7ec', '#aebfc9', '#8fb4c7'],             accents: ['#f07818', '#e84a35'] },
+    flag:      { label: 'flag',       asym: true,  spin: true,  colors: ['#e84a35', '#ffb02e', '#35a7d3', '#3f9e63'], accents: ['#f5ead6', '#1c1408'] },
+    stall:     { label: 'market stall', asym: false, spin: false, colors: ['#c8432b', '#2e6fb7', '#3f9e63', '#e0a100'], accents: ['#f5ead6', '#ffb02e'] },
+    basket:    { label: 'basket',     asym: false, spin: true,  colors: ['#c99a5b', '#a9743f', '#8a6a45'],             accents: ['#e84a35', '#f07818', '#7fb069'] },
+    umbrella:  { label: 'umbrella',   asym: false, spin: true,  colors: ['#e84a35', '#35a7d3', '#f2c14e', '#7fb069'], accents: ['#f5ead6', '#ffb02e'] },
+    sign:      { label: 'signpost',   asym: true,  spin: false, colors: ['#b07a3f', '#2e6fb7', '#3f9e63'],             accents: ['#5d3d1e', '#f5ead6'] },
+    lantern:   { label: 'lantern',    asym: false, spin: true,  colors: ['#e84a35', '#f07818', '#e0a100', '#d3385a'], accents: ['#ffb02e', '#f5ead6'] },
+    wheel:     { label: 'ship wheel', asym: false, spin: true,  colors: ['#8a5a2b', '#5d3d1e', '#a9743f'],             accents: ['#ffb02e', '#35d3e8'] },
+    bucket:    { label: 'bucket',     asym: false, spin: true,  colors: ['#35a7d3', '#c8432b', '#7fb069', '#f2c14e'], accents: ['#f5ead6', '#ffb02e'] },
+    lighthouse:{ label: 'lighthouse', asym: false, spin: false, colors: ['#c8432b', '#2e6fb7', '#e0a100'],             accents: ['#ffb02e', '#f5ead6'] },
+    rock:      { label: 'rock',       asym: true,  spin: true,  colors: ['#8d99ae', '#6b7a8d', '#9aa5b1', '#a08b74'], accents: ['#ffb02e', '#35d3e8'] },
+    starfish:  { label: 'starfish',   asym: true,  spin: true,  colors: ['#f07818', '#e84a35', '#f2a03d'],             accents: ['#f5ead6', '#c8432b'] },
+    mast:      { label: 'mast',       asym: true,  spin: false, colors: ['#c8432b', '#2e6fb7', '#e0a100'],             accents: ['#8a5a2b', '#ffb02e'] },
+    cloud:     { label: 'cloud',      asym: true,  spin: false, colors: ['#aebfc9', '#8fa5b5', '#c3cfd8'],             accents: ['#ffb02e', '#f5ead6'] },
+    tree:      { label: 'harbor tree', asym: false, spin: false, colors: ['#3f9e63', '#2e7d4f', '#7fb069'],            accents: ['#e84a35', '#f2c14e'] }
+  };
+
+  // Zone backdrops: sky pair, far-shore silhouette, ground + its top line.
+  // Zones 2 and 5 are the night zones (moon and stars in render-art.js).
+  TT.ZONES = [
+    { name: 'Harbor Dawn', sky: ['#ffd9a0', '#f7b267'], far: '#7a5a48', ground: '#c9a876', groundLine: '#8a6a45',
+      hero: 'sailboat', pool: ['sailboat', 'boat', 'gull', 'buoy', 'crate', 'barrel', 'flag', 'cloud', 'rock', 'starfish', 'bucket', 'mast'],
+      variants: ['first light', 'golden calm', 'morning bustle', 'pearl haze'] },
+    { name: 'Market Row', sky: ['#9fd8ef', '#dff4ff'], far: '#6b7a8d', ground: '#b8a888', groundLine: '#7a6a4f',
+      hero: 'stall', pool: ['stall', 'basket', 'crate', 'barrel', 'umbrella', 'sign', 'lantern', 'bucket', 'flag', 'wheel', 'tree', 'gull'],
+      variants: ['opening stalls', 'midday rush', 'afternoon shade', 'evening lanes'] },
+    { name: 'Lantern Festival', sky: ['#1b2a4a', '#3a4a6b'], far: '#141c2e', ground: '#3a3f52', groundLine: '#59637f',
+      hero: 'lantern', pool: ['lantern', 'stall', 'flag', 'umbrella', 'basket', 'sign', 'wheel', 'bucket', 'buoy', 'gull', 'cloud', 'starfish'],
+      variants: ['dusk strings', 'paper glow', 'river parade', 'midnight row'] },
+    { name: 'Boatyard', sky: ['#bfe3f2', '#eaf7ff'], far: '#5d707e', ground: '#9c8a70', groundLine: '#6b5a44',
+      hero: 'boat', pool: ['boat', 'sailboat', 'mast', 'crate', 'barrel', 'wheel', 'bucket', 'buoy', 'rock', 'flag', 'sign', 'gull'],
+      variants: ['fresh paint', 'sail loft', 'haul-out day', 'timber yard'] },
+    { name: 'Lighthouse Point', sky: ['#8fc7e8', '#d8eefc'], far: '#4a5a6b', ground: '#8a94a0', groundLine: '#5d6a78',
+      hero: 'lighthouse', pool: ['lighthouse', 'rock', 'gull', 'buoy', 'starfish', 'flag', 'cloud', 'sign', 'bucket', 'boat', 'crate', 'mast'],
+      variants: ['clear watch', 'sea mist', 'storm light', 'star watch'] },
+    { name: 'Night Pier', sky: ['#101a30', '#27355c'], far: '#0d1424', ground: '#2c3247', groundLine: '#3f4a6b',
+      hero: 'mast', pool: ['boat', 'mast', 'lantern', 'buoy', 'barrel', 'crate', 'flag', 'wheel', 'bucket', 'rock', 'gull', 'cloud'],
+      variants: ['blue hour', 'lamplit boards', 'quiet tide', 'last ferry'] }
+  ];
+
+  // Per-variant staging: ground placement band, scale band, density target.
+  var VARIANTS = [
+    { yMin: 320, yMax: 700, sMin: 0.78, sMax: 1.32, cMin: 36, cMax: 38 },
+    { yMin: 300, yMax: 715, sMin: 0.85, sMax: 1.48, cMin: 38, cMax: 40 },
+    { yMin: 345, yMax: 695, sMin: 0.72, sMax: 1.28, cMin: 36, cMax: 39 },
+    { yMin: 315, yMax: 710, sMin: 0.9, sMax: 1.55, cMin: 37, cMax: 40 }
+  ];
+
   TT.sceneSeed = function (sceneId) {
-    return (TT.hashSeed('twin-tide-scene-' + sceneId) ^ 0x9e3779b9) >>> 0;
+    return hashSeed('twin-tide-scene-' + sceneId);
   };
 
   TT.sceneMeta = function (sceneId) {
-    var idx = sceneId - 1;
-    var zone = ZONES[Math.floor(idx / 4)];
-    var v = idx % 4;
+    var id = Math.max(1, Math.min(24, Math.floor(sceneId) || 1));
+    var zoneIdx = Math.floor((id - 1) / 4);
+    var variantIdx = (id - 1) % 4;
+    var zone = TT.ZONES[zoneIdx];
     return {
-      id: sceneId,
-      zoneIdx: Math.floor(idx / 4),
-      variantIdx: v,
+      id: id,
+      name: zone.name + ' ' + ROMAN[variantIdx],
+      zone: zoneIdx,
+      zoneIdx: zoneIdx,
       zoneName: zone.name,
-      variant: zone.variants[v],
-      name: zone.name + ' ' + ['I', 'II', 'III', 'IV'][v] + ' - ' + zone.variants[v],
-      seed: TT.sceneSeed(sceneId)
+      variant: zone.variants[variantIdx],
+      variantIdx: variantIdx,
+      seed: TT.sceneSeed(id)
     };
   };
 
-  // Per-variant composition (Round 3 polish): the four scenes of a zone
-  // used to share one placement band, so they read as recolours of each
-  // other. Each variant now owns a vertical band, a scale band, a density
-  // and one large hero anchor (a big subject the eye lands on first, the
-  // way the front-ranked entries stage theirs). All still seeded per scene.
-  var VARIANT_BANDS = [
-    { y0: 120, y1: 620, s0: 106, s1: 151, want: 36, hero: [230, 300] },
-    { y0: 140, y1: 675, s0: 92, s1: 137, want: 38, hero: [500, 380] },
-    { y0: 180, y1: 695, s0: 87, s1: 125, want: 40, hero: [770, 330] },
-    { y0: 120, y1: 695, s0: 99, s1: 157, want: 36, hero: [500, 480] }
-  ];
+  function baseRot(rng, info) {
+    var amp = info.spin ? 16 : (info.asym ? 6 : 3);
+    return Math.round((rng() * 2 - 1) * amp);
+  }
 
-  // Place ~38 objects with rejection sampling so nothing overlaps badly.
-  // Final polish: denser packing and larger subjects fill the plates the
-  // way front-ranked thumbnails do (Round 3 plates read sparse in the
-  // lower half). Deterministic for a given seed.
+  function makeObject(rng, type, x, y, s) {
+    var info = TT.TYPE_INFO[type];
+    return {
+      id: '',
+      type: type,
+      x: Math.round(x),
+      y: Math.round(y),
+      s: Math.round(s * 100) / 100,
+      rot: baseRot(rng, info),
+      flip: info.asym ? rng() < 0.45 : false,
+      color: pick(rng, info.colors),
+      accent: pick(rng, info.accents)
+    };
+  }
+
+  function minDistTo(x, y, placed) {
+    var best = Infinity;
+    for (var i = 0; i < placed.length; i++) {
+      var dx = x - placed[i].x, dy = y - placed[i].y;
+      var d = dx * dx + dy * dy;
+      if (d < best) best = d;
+    }
+    return Math.sqrt(best);
+  }
+
+  function place(rng, type, yMin, yMax, sMin, sMax, placed) {
+    var best = null, bestScore = -1;
+    for (var t = 0; t < 14; t++) {
+      var x = range(rng, 58, 942);
+      var y = range(rng, yMin, yMax);
+      var score = minDistTo(x, y, placed);
+      if (score > bestScore) { bestScore = score; best = { x: x, y: y }; }
+      if (score >= 56) break;
+    }
+    var obj = makeObject(rng, type, best.x, best.y, range(rng, sMin, sMax));
+    placed.push(obj);
+    return obj;
+  }
+
   TT.buildObjects = function (sceneId) {
     var meta = TT.sceneMeta(sceneId);
-    var zone = ZONES[meta.zoneIdx];
-    var band = VARIANT_BANDS[meta.variantIdx];
+    var zone = TT.ZONES[meta.zoneIdx];
+    var comp = VARIANTS[meta.variantIdx];
     var rng = TT.makeRng(meta.seed);
-    var objs = [];
-    var tries = 0;
-    var want = band.want;
-    function freshColors() {
-      var color = rng.pick(zone.palette);
-      var accent = rng.pick(zone.palette);
-      if (accent === color) accent = rng.pick(zone.palette);
-      return { color: color, accent: accent };
+    var placed = [];
+
+    // Hero subject: one large anchor near the middle of the frame.
+    var hero = makeObject(rng, zone.hero, range(rng, 390, 610),
+      Math.min(640, comp.yMin + 55 + rng() * 75), range(rng, 1.62, 1.78));
+    hero.rot = 0;
+    placed.push(hero);
+
+    var total = comp.cMin + Math.floor(rng() * (comp.cMax - comp.cMin + 1));
+    var skyPool = zone.pool.filter(function (t) { return t === 'cloud' || t === 'gull'; });
+    if (!skyPool.length) skyPool = ['cloud', 'gull'];
+    var groundPool = zone.pool.filter(function (t) { return t !== 'cloud' && t !== 'gull'; });
+    if (!groundPool.length) groundPool = zone.pool.slice();
+
+    var skyCount = Math.min(5, 3 + Math.floor(rng() * 3));
+    for (var i = 0; i < skyCount; i++) {
+      place(rng, pick(rng, skyPool), 92, 272, 0.72, 1.12, placed);
     }
-    // Hero anchor first: one big zone-defining subject (the pool's first
-    // type) at the variant's staging point, scaled up so the subject fills
-    // the frame the way front-ranked thumbnails do.
-    var heroCols = freshColors();
-    objs.push({
-      id: 'o0',
-      type: zone.pool[0],
-      x: band.hero[0], y: band.hero[1],
-      s: 1.7,
-      rot: 0,
-      flip: false,
-      color: heroCols.color,
-      accent: heroCols.accent
-    });
-    while (objs.length < want && tries < 12000) {
-      tries++;
-      var type = rng.pick(zone.pool);
-      var x = Math.round(rng.range(85, 915));
-      var y = Math.round(rng.range(band.y0, band.y1));
-      var ok = true;
-      for (var i = 0; i < objs.length; i++) {
-        var dx = objs[i].x - x, dy = objs[i].y - y;
-        if (dx * dx + dy * dy < 92 * 92) { ok = false; break; }
-      }
-      if (!ok) continue;
-      var cols = freshColors();
-      objs.push({
-        id: 'o' + objs.length,
-        type: type,
-        x: x, y: y,
-        s: Math.round(rng.range(band.s0, band.s1)) / 100,
-        rot: 0,
-        flip: false,
-        color: cols.color,
-        accent: cols.accent
-      });
+    while (placed.length < total) {
+      place(rng, pick(rng, groundPool), comp.yMin, comp.yMax, comp.sMin, comp.sMax, placed);
     }
-    return { meta: meta, zone: zone, objects: objs };
+
+    // Painter order: sky first, then ground from far to near.
+    placed.sort(function (a, b) { return a.y - b.y; });
+    for (var j = 0; j < placed.length; j++) placed[j].id = 'o' + j;
+    return placed;
   };
 })(typeof window !== 'undefined' ? window : globalThis);

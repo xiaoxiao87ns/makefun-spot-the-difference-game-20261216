@@ -1,74 +1,85 @@
-// Screenshot staging: ?shot=play|atlas|reward|settlement puts the game
-// into a composed real state (finds really clicked through the rules,
-// campaign really recorded) so every screenshot is a genuine render.
-//   1 play       - mid-scene HARD TIMER climax: 2:00 countdown running, 4 numbered
-//                  finds, REMAIN 4, lens/bank choice, slid plate
-//   2 atlas      - all 24 scenes with progress and stars
-//   3 reward     - scene-clear card with the lens banked unaided
-//   4 settlement - campaign audit totals
+// Screenshot staging: ?shot=kind&seed=n poses the app mid-game for
+// capture (live hunt, atlas, reward card, settlement) by driving the
+// real rules functions, so every pose satisfies the game's arithmetic.
 (function (g) {
   'use strict';
   var TT = g.TT = g.TT || {};
 
-  function findViaLeft(app, diff) {
-    TT.clickAt(app.state, 'L', diff.lx, diff.ly, app.time);
-    TT.settlePlate(app.state);
+  function clampScene(seed) {
+    var n = parseInt(seed, 10);
+    return isFinite(n) ? Math.max(1, Math.min(24, n)) : 11;
+  }
+  function startScene(app, id) {
+    if (app && typeof app.startScene === 'function') { app.startScene(id); return app.state; }
+    if (!app) return null;
+    app.state = TT.newSceneState(id); app.screen = 'play'; app.atlasIndex = id - 1;
+    return app.state;
+  }
+  // Click the first `count` unfound flaws on the left plate, settling
+  // the tide-plate after each find like real play.
+  function clickSome(st, count) {
+    var done = 0;
+    if (!st || !st.scene) return 0;
+    for (var i = 0; i < st.scene.diffs.length && done < count; i++) {
+      var d = st.scene.diffs[i];
+      if (st.found[d.id]) continue;
+      if (TT.clickAt(st, 'L', d.lx, d.ly, 0).result === 'find') done++;
+      TT.settlePlate(st);
+    }
+    return done;
+  }
+  // Play a scene out (clean / lens spent / lens banked) and record it.
+  function playAndRecord(app, id, mode) {
+    var st = startScene(app, id);
+    if (!st) return null;
+    if (mode === 'bank') TT.bankLens(st); else if (mode === 'lens') TT.useLens(st);
+    clickSome(st, 8);
+    TT.recordClear(app.campaign, st);
+    return st;
   }
 
-  function stagedCampaign() {
-    var camp = TT.defaultCampaign();
-    var seeds = [
-      [1, 3, 1140, true, 0], [2, 3, 980, true, 1], [3, 2, 760, false, 1],
-      [4, 3, 1020, true, 0], [5, 2, 690, false, 2], [6, 3, 1105, true, 0],
-      [7, 1, 540, false, 3], [8, 2, 815, true, 1], [9, 3, 960, true, 0]
-    ];
-    seeds.forEach(function (s) {
-      camp.scenes[s[0]] = {
-        stars: s[1], score: s[2], finds: 8, wrong: s[4],
-        bestStreak: 8, lensBanked: s[3], lensSpent: !s[3]
-      };
-    });
-    return camp;
-  }
-
-  TT.stageShot = function (app, shot, seed) {
-    app.time = 6000;
-    if (shot === 'atlas') {
-      app.campaign = stagedCampaign();
-      app.atlasIndex = 9;
-      app.screen = 'atlas';
+  TT.stageShot = function (app, kind, seed) {
+    if (!app) return;
+    var id = clampScene(seed), st = null, i, d;
+    if (kind === 'atlas') {
+      app.campaign = TT.defaultCampaign();
+      var doneIds = [1, 2, 3, 5, 6, 9, 10, 14];
+      for (i = 0; i < doneIds.length; i++) {
+        playAndRecord(app, doneIds[i], i % 3 === 0 ? 'bank' : (i % 3 === 1 ? 'lens' : 'clean'));
+      }
+      startScene(app, id);
+      app.screen = 'atlas'; app.atlasIndex = id - 1;
       return;
     }
-    if (shot === 'settlement') {
-      app.campaign = stagedCampaign();
-      // richer audit: add a lens-spent run and partial zone progress
-      app.campaign.scenes[11] = { stars: 2, score: 720, finds: 8, wrong: 2, bestStreak: 5, lensBanked: false, lensSpent: true };
-      app.campaign.scenes[13] = { stars: 3, score: 990, finds: 8, wrong: 0, bestStreak: 8, lensBanked: true, lensSpent: false };
+    if (kind === 'settlement') {
+      app.campaign = TT.defaultCampaign();
+      for (i = 1; i <= 18; i++) {
+        playAndRecord(app, i, i % 4 === 0 ? 'bank' : (i % 4 === 2 ? 'lens' : 'clean'));
+      }
+      startScene(app, id);
       app.screen = 'settlement';
       return;
     }
-    if (shot === 'reward') {
-      app.campaign = stagedCampaign();
-      app.startScene(10);
-      var st = app.state;
-      TT.bankLens(st);
-      for (var i = 0; i < st.scene.diffs.length; i++) findViaLeft(app, st.scene.diffs[i]);
-      TT.recordClear(app.campaign, st);
-      app.sceneElapsed = 62000;
-      app.screen = 'reward';
-      app.rewardAt = 0;
+    if (kind === 'reward') {
+      st = startScene(app, id);
+      if (st) { TT.bankLens(st); clickSome(st, 8); TT.recordClear(app.campaign, st); }
+      app.screen = 'reward'; app.rewardAt = 0;
       return;
     }
-    // default: play climax on Lantern Festival II (scene 10), HARD TIMER
-    // armed before the first click so the countdown owns the HUD
-    app.campaign = stagedCampaign();
+    // 'play' (default for unknown kinds): HARD TIMER hunt under way,
+    // four flaws found, 1:13 left on the countdown.
     app.hardTimer = true;
-    app.startScene(10);
-    var st2 = app.state;
-    for (var j = 0; j < 4; j++) findViaLeft(app, st2.scene.diffs[j]);
-    app.sceneElapsed = 47000;
-    st2.timerMsLeft = 73000; // 1:13 left of the 2:00 countdown
-    app.flash = null;
+    st = startScene(app, id);
+    if (st) {
+      st.hardTimer = true; st.timerMsLeft = 73000; app.sceneElapsed = 47000;
+      clickSome(st, 4);
+      var lastId = st.foundOrder[st.foundOrder.length - 1];
+      for (i = 0; i < st.scene.diffs.length; i++) if (st.scene.diffs[i].id === lastId) d = st.scene.diffs[i];
+      if (d) {
+        app.flash = { diff: d, until: (app.time || 0) + 450 };
+        (app.bursts = app.bursts || []).push({ side: 'L', x: d.lx, y: d.ly, t0: app.time || 0, color: '#ffb02e' });
+      }
+    }
     app.screen = 'play';
   };
 })(typeof window !== 'undefined' ? window : globalThis);

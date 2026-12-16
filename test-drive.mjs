@@ -36,7 +36,7 @@ check('6 zones', TT.ZONES.length === 6);
 check('24 scenes', TT.SCENE_COUNT === 24);
 check('8 diffs per scene const', TT.DIFFS_PER_SCENE === 8);
 check('title line exact',
-  TT.TITLE_LINE === 'Twin Tide: bank the last find unaided or spend the one lens · 24 scenes · 8 flaws a scene · 192 hidden differences · 6 harbor zones · 2 hunt modes');
+  TT.TITLE_LINE === 'Twin Tide: authenticate the twin harbor prints — spend the UV loupe or seal it unread · 24 scenes · 8 flaws a scene · 192 hidden differences · 6 harbor zones · 2 hunt modes');
 check('counts line inside title word-for-word', TT.TITLE_LINE.includes(TT.COUNTS_LINE));
 check('TITLE_COUNTS exact', TT.TITLE_COUNTS.scenes === 24 && TT.TITLE_COUNTS.perScene === 8 &&
   TT.TITLE_COUNTS.total === 192 && TT.TITLE_COUNTS.zones === 6 && TT.TITLE_COUNTS.modes === 2);

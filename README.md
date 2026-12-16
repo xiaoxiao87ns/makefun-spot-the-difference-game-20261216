@@ -1,4 +1,4 @@
-# Twin Tide: bank the last find unaided or spend the one lens · 24 scenes · 8 flaws a scene · 192 hidden differences · 6 harbor zones · 2 hunt modes
+# Twin Tide: authenticate the twin harbor prints — spend the UV loupe or seal it unread · 24 scenes · 8 flaws a scene · 192 hidden differences · 6 harbor zones · 2 hunt modes
 
 [![Best Spot the Difference Game](https://make.fun/badge/best-spot-the-difference-game-20261216-0400.svg)](https://make.fun/bounty/best-spot-the-difference-game-20261216-0400)
 [![Rank](https://make.fun/badge/best-spot-the-difference-game-20261216-0400/xiaoxiao87ns/makefun-spot-the-difference-game-20261216/rank.svg)](https://make.fun/bounty/best-spot-the-difference-game-20261216-0400)
@@ -10,7 +10,7 @@ width, fully illustrated on canvas. Click the 8 flaws in each scene; found
 flaws get numbered rings and the big REMAIN counter counts down what is
 still hiding. Every point is printed as one arithmetic line:
 `score = finds x100 + streak bonus - wrong x40 (x80 while banked)`, with
-the lens and bank multipliers shown the moment they apply.
+the loupe and seal multipliers shown the moment they apply.
 
 ## How to play
 
@@ -24,7 +24,7 @@ the lens and bank multipliers shown the moment they apply.
 - **Wrong clicks hurt twice:** -40 points (-80 once the bank is sealed),
   the streak resets, a fog patch covers part of that print for a few
   seconds, and the plate jolts.
-- **Keys:** `L` spend lens · `B` bank lens · `T` hunt mode · `Tab` next
+- **Keys:** `L` UV loupe · `B` seal unread · `T` hunt mode · `Tab` next
   scene · arrow keys + `Enter` in the atlas · `Esc`/`P` pause · `M` mute ·
   `F` fullscreen.
 - **Clock:** the HUD counts your elapsed hunt time per scene against a
@@ -46,22 +46,22 @@ the lens and bank multipliers shown the moment they apply.
   flips the mode the next scene will start with. Scoring is identical
   in both modes - the timer changes pressure, not points.
 
-## The one-lens choice (signature mechanism)
+## The one-loupe choice (signature mechanism)
 
-Each scene carries exactly **one lens**. Two real buttons, one sentence:
+Each scene carries exactly **one UV loupe**. Two real buttons, one sentence:
 
-- **SPEND LENS [L]** - reveals one unfound flaw right now, but that find
-  pays half score (+50 instead of +100) and the bank bonus is gone.
-- **BANK LENS [B]** - seals the lens away unused. Find the last remaining
+- **UV LOUPE [L]** - reveals one unfound flaw right now, but that find
+  pays half score (+50 instead of +100) and the seal bonus is gone.
+- **SEAL UNREAD [B]** - seals the loupe away unread and unused. Find the last remaining
   flaw unaided and its base score triples (+200 extra) - but sealing is a
   real gamble: wrong clicks then cost x80 and the tide plate slides
-  harder after every find. Clearing with the lens merely unspent (never
+  harder after every find. Clearing with the loupe merely unspent (never
   sealed) pays no bonus. The reward card prints which way you went.
 
 Streaks pay +10 per consecutive find (capped at +90). Scene scores grade
 into 1-3 stars at 620 / 900 points; your best run of every scene feeds the
 campaign settlement audit (total score, finds, wrong clicks, accuracy,
-best streak, lens banks).
+best streak, loupe seals).
 
 ## Contents (exact counts, verified by tests)
 
